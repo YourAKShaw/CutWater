@@ -18,6 +18,7 @@ import {
   isBotLogin,
   linkedProjects,
   parseActiveAccount,
+  parseScopes,
   preflight,
   requireProjectAccess,
 } from "../src/lib/preflight.ts";
@@ -538,4 +539,22 @@ test("parses the active account from gh auth status", () => {
   assert.equal(parseActiveAccount(text.replace("true", "false")), null);
   assert.equal(isBotLogin("yourakshawai[bot]"), true);
   assert.equal(isBotLogin("YourAKShaw"), false);
+});
+
+test("token scopes come from the active account only", () => {
+  const text = [
+    "github.com",
+    "  ✓ Logged in to github.com account yourakshawai[bot] (GH_TOKEN)",
+    "  - Active account: true",
+    "  - Git operations protocol: https",
+    "  ✓ Logged in to github.com account YourAKShaw (keyring)",
+    "  - Active account: false",
+    "  - Token scopes: 'gist', 'project', 'repo'",
+  ].join("\n");
+  assert.equal(parseScopes(text), null);
+  assert.deepEqual(parseScopes(text.replace("true", "x").replace("false", "true")), [
+    "gist",
+    "project",
+    "repo",
+  ]);
 });
