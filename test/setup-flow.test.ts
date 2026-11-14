@@ -14,7 +14,13 @@ import { listLabels } from "../src/lib/labels.ts";
 import { readManifest } from "../src/lib/manifest.ts";
 import { computePlan } from "../src/lib/plan.ts";
 import { CutwaterError, exitCodeFor } from "../src/lib/errors.ts";
-import { linkedProjects, preflight, requireProjectAccess } from "../src/lib/preflight.ts";
+import {
+  isBotLogin,
+  linkedProjects,
+  parseActiveAccount,
+  preflight,
+  requireProjectAccess,
+} from "../src/lib/preflight.ts";
 import { desiredRuleset, ensureRuleset } from "../src/lib/ruleset.ts";
 import { MANIFEST_PATH } from "../src/version.ts";
 import { sandbox, writeFiles, type Sandbox } from "./helpers.ts";
@@ -499,4 +505,37 @@ test("each request consumes one lost response, so losses can repeat", async () =
   assert.equal(handle(box.state, post, { input: body }).code, 0);
   assert.equal(box.state.repos["octocat/demo"]?.rulesets.length, 3);
   assert.equal(box.state.calls.length, 3);
+});
+
+test("preflight resolves the bot login from an App installation token", async () => {
+  const box = sandbox();
+  box.state.appToken = true;
+  box.state.login = "yourakshawai[bot]";
+  const result = await preflight(box.ctx, null);
+  assert.equal(result.ok, true);
+  assert.equal(result.login, "yourakshawai[bot]");
+  assert.equal(box.ctx.viewer, "yourakshawai[bot]");
+});
+
+test("a 403 on GET /user without a bot account fails as AUTH", async () => {
+  const box = sandbox();
+  box.state.appToken = true; // refuses GET /user, but auth status names a person
+  await assert.rejects(
+    preflight(box.ctx, null),
+    (error: unknown) => error instanceof CutwaterError && error.code === "AUTH",
+  );
+});
+
+test("parses the active account from gh auth status", () => {
+  const text = [
+    "github.com",
+    "  ✓ Logged in to github.com account yourakshawai[bot] (GH_TOKEN)",
+    "  - Active account: true",
+    "  ✓ Logged in to github.com account YourAKShaw (keyring)",
+    "  - Active account: false",
+  ].join("\n");
+  assert.equal(parseActiveAccount(text), "yourakshawai[bot]");
+  assert.equal(parseActiveAccount(text.replace("true", "false")), null);
+  assert.equal(isBotLogin("yourakshawai[bot]"), true);
+  assert.equal(isBotLogin("YourAKShaw"), false);
 });

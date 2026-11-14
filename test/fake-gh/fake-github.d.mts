@@ -42,6 +42,8 @@ export interface FakeState {
   orgDotGithub: Record<string, string[]>;
   /** Calls that take effect but return a failure to the client. */
   lostResponses?: { match: string; times: number; stderr?: string }[];
+  /** Act as a GitHub App installation token: GET /user is refused. */
+  appToken?: boolean;
   failures: { match: string; stderr: string; times: number }[];
   nextId: number;
   calls: string[][];
