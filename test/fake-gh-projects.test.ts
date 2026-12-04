@@ -143,6 +143,10 @@ test("link records the repository and a repeat link is a silent no-op", () => {
   assert.deepEqual(gh(state, ...link).stdout, "");
   assert.equal(gh(state, ...link).code, 0);
   assert.deepEqual(state.projects.octocat?.[0]?.linkedRepos, ["octocat/demo"]);
+  const view = gh(state, "repo", "view", "octocat/demo", "--json", "projectsV2");
+  assert.deepEqual(view.data.projectsV2.Nodes, [
+    { number: 1, title: "Board", closed: false, owner: { login: "octocat" } },
+  ]);
 });
 
 test("item-add is idempotent, matches the sample, and rejects unknown URLs", () => {
