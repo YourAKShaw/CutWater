@@ -52,6 +52,6 @@ export function newRepo(overrides?: Partial<FakeRepo>): FakeRepo;
 export function handle(
   state: FakeState,
   args: string[],
-  opts?: { input?: string; cwd?: string },
+  opts?: { input?: string; cwd?: string; lossApplied?: boolean },
 ): { code: number; stdout: string; stderr: string };
 export function fakeGithubRunner(state: FakeState, realRunner: Runner): Runner;

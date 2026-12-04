@@ -18,6 +18,7 @@ import { linkedProjects, preflight, requireProjectAccess } from "../src/lib/pref
 import { desiredRuleset, ensureRuleset } from "../src/lib/ruleset.ts";
 import { MANIFEST_PATH } from "../src/version.ts";
 import { sandbox, writeFiles, type Sandbox } from "./helpers.ts";
+import { handle } from "./fake-gh/fake-github.mjs";
 
 const NOW = "2026-11-10T12:00:00Z";
 
@@ -466,4 +467,16 @@ test("a ruleset create whose response is lost is reconciled, not duplicated", as
     (args) => args[0] === "api" && args.includes("POST") && args.join(" ").includes("rulesets"),
   );
   assert.equal(posts.length, 1);
+});
+
+test("each request consumes one lost response, so losses can repeat", async () => {
+  const box = sandbox();
+  box.state.lostResponses = [{ match: "--method POST repos/octocat/demo/rulesets", times: 2 }];
+  const post = ["api", "--method", "POST", "repos/octocat/demo/rulesets", "--input", "-"];
+  const body = JSON.stringify(desiredRuleset());
+  assert.notEqual(handle(box.state, post, { input: body }).code, 0);
+  assert.notEqual(handle(box.state, post, { input: body }).code, 0);
+  assert.equal(handle(box.state, post, { input: body }).code, 0);
+  assert.equal(box.state.repos["octocat/demo"]?.rulesets.length, 3);
+  assert.equal(box.state.calls.length, 3);
 });
