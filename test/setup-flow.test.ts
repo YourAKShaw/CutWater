@@ -469,6 +469,26 @@ test("a ruleset create whose response is lost is reconciled, not duplicated", as
   assert.equal(posts.length, 1);
 });
 
+test("a lost ruleset create whose check also fails is never resent", async () => {
+  const box = sandbox();
+  box.ctx.retryBaseMs = 0;
+  box.state.lostResponses = [{ match: "--method POST repos/octocat/demo/rulesets", times: 1 }];
+  const realRunner = box.ctx.runner;
+  let reads = 0;
+  box.ctx.runner = async (cmd, args, opts) =>
+    cmd === "gh" && args.join(" ") === "api repos/octocat/demo/rulesets" && ++reads >= 2
+      ? { code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }
+      : realRunner(cmd, args, opts);
+  await assert.rejects(
+    ensureRuleset(box.ctx, "octocat/demo", true),
+    (error: unknown) => error instanceof CutwaterError && /unknown outcome/.test(error.message),
+  );
+  const posts = box.state.calls.filter(
+    (args) => args[0] === "api" && args.includes("POST") && args.join(" ").includes("rulesets"),
+  );
+  assert.equal(posts.length, 1);
+});
+
 test("each request consumes one lost response, so losses can repeat", async () => {
   const box = sandbox();
   box.state.lostResponses = [{ match: "--method POST repos/octocat/demo/rulesets", times: 2 }];

@@ -1677,6 +1677,13 @@ async function ensureRuleset(ctx, repo, confirmed) {
     ...lookup.ruleset ? {} : {
       reconcile: async () => {
         const again = await findRuleset(ctx, repo);
+        if (again.error) {
+          throw new CutwaterError(
+            "REMOTE",
+            `ruleset create failed with an unknown outcome, and the check for it failed: ${again.error}. It may have succeeded; check the repository's rulesets before running it again`,
+            { unknownOutcome: true }
+          );
+        }
         return again.ruleset ? { code: 0, stdout: JSON.stringify({ id: again.ruleset.id }), stderr: "" } : null;
       }
     }
