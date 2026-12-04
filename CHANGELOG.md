@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - A non-idempotent `gh` mutation (such as the ruleset create) whose response was lost is no longer resent blindly: the helper looks up whether it landed first, or reports an unknown outcome ([#45](https://github.com/YourAKShaw/CutWater/issues/45)).
+- The helper works under a GitHub App installation token: the login comes from `gh auth status` when `GET /user` is closed, `branch-name` asks for `--login` instead of using a bot login, and token scopes are read from the active account only ([#39](https://github.com/YourAKShaw/CutWater/issues/39)).
 
 ### Changed
 
