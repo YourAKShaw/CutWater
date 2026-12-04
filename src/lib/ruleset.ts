@@ -105,7 +105,28 @@ export async function ensureRuleset(
     command = ["api", "--method", "POST", `repos/${repo}/rulesets`, "--input", "-"];
   }
   if (!confirmed) return { action: "needs-confirmation", id, command: ["gh", ...command] };
-  const result = await gh(ctx, command, { input: JSON.stringify(desired) });
+  const result = await gh(ctx, command, {
+    input: JSON.stringify(desired),
+    // A create whose response was lost may have landed: look it up by name first.
+    ...(lookup.ruleset
+      ? {}
+      : {
+          reconcile: async () => {
+            const again = await findRuleset(ctx, repo);
+            // A failed lookup proves nothing: resending could duplicate the ruleset.
+            if (again.error) {
+              throw new CutwaterError(
+                "REMOTE",
+                `ruleset create failed with an unknown outcome, and the check for it failed: ${again.error}. It may have succeeded; check the repository's rulesets before running it again`,
+                { unknownOutcome: true },
+              );
+            }
+            return again.ruleset
+              ? { code: 0, stdout: JSON.stringify({ id: again.ruleset.id }), stderr: "" }
+              : null;
+          },
+        }),
+  });
   if (ctx.dryRun) return { action: "planned", id, command: ["gh", ...command] };
   const created = JSON.parse(result.stdout || "{}") as { id?: number };
   return {

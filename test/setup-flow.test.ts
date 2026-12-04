@@ -18,6 +18,7 @@ import { linkedProjects, preflight, requireProjectAccess } from "../src/lib/pref
 import { desiredRuleset, ensureRuleset } from "../src/lib/ruleset.ts";
 import { MANIFEST_PATH } from "../src/version.ts";
 import { sandbox, writeFiles, type Sandbox } from "./helpers.ts";
+import { handle } from "./fake-gh/fake-github.mjs";
 
 const NOW = "2026-11-10T12:00:00Z";
 
@@ -451,4 +452,51 @@ test("linkedProjects reads boards linked to the repository, owner only", async (
   ]);
   box.state.scopes = ["repo"];
   assert.equal(await linkedProjects(box.ctx, "octocat/demo"), null);
+});
+
+test("a ruleset create whose response is lost is reconciled, not duplicated", async () => {
+  const box = sandbox();
+  box.ctx.retryBaseMs = 0;
+  box.state.lostResponses = [{ match: "--method POST repos/octocat/demo/rulesets", times: 1 }];
+  const outcome = await ensureRuleset(box.ctx, "octocat/demo", true);
+  assert.equal(outcome.action, "created");
+  const repo = box.state.repos["octocat/demo"];
+  assert.equal(repo?.rulesets.length, 1);
+  assert.equal(outcome.id, repo?.rulesets[0]?.id);
+  const posts = box.state.calls.filter(
+    (args) => args[0] === "api" && args.includes("POST") && args.join(" ").includes("rulesets"),
+  );
+  assert.equal(posts.length, 1);
+});
+
+test("a lost ruleset create whose check also fails is never resent", async () => {
+  const box = sandbox();
+  box.ctx.retryBaseMs = 0;
+  box.state.lostResponses = [{ match: "--method POST repos/octocat/demo/rulesets", times: 1 }];
+  const realRunner = box.ctx.runner;
+  let reads = 0;
+  box.ctx.runner = async (cmd, args, opts) =>
+    cmd === "gh" && args.join(" ") === "api repos/octocat/demo/rulesets" && ++reads >= 2
+      ? { code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }
+      : realRunner(cmd, args, opts);
+  await assert.rejects(
+    ensureRuleset(box.ctx, "octocat/demo", true),
+    (error: unknown) => error instanceof CutwaterError && /unknown outcome/.test(error.message),
+  );
+  const posts = box.state.calls.filter(
+    (args) => args[0] === "api" && args.includes("POST") && args.join(" ").includes("rulesets"),
+  );
+  assert.equal(posts.length, 1);
+});
+
+test("each request consumes one lost response, so losses can repeat", async () => {
+  const box = sandbox();
+  box.state.lostResponses = [{ match: "--method POST repos/octocat/demo/rulesets", times: 2 }];
+  const post = ["api", "--method", "POST", "repos/octocat/demo/rulesets", "--input", "-"];
+  const body = JSON.stringify(desiredRuleset());
+  assert.notEqual(handle(box.state, post, { input: body }).code, 0);
+  assert.notEqual(handle(box.state, post, { input: body }).code, 0);
+  assert.equal(handle(box.state, post, { input: body }).code, 0);
+  assert.equal(box.state.repos["octocat/demo"]?.rulesets.length, 3);
+  assert.equal(box.state.calls.length, 3);
 });

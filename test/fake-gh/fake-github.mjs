@@ -69,13 +69,24 @@ function apiArgs(args) {
 }
 
 /** Handle one gh invocation. Mutates state. */
-export function handle(state, args, { input = "", cwd = process.cwd() } = {}) {
-  state.calls.push(args);
+export function handle(state, args, { input = "", cwd = process.cwd(), lossApplied = false } = {}) {
+  if (!lossApplied) state.calls.push(args);
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
-  const injected = state.failures.find((f) => verb.startsWith(f.match) && f.times > 0);
+  const injected = lossApplied
+    ? undefined
+    : state.failures.find((f) => verb.startsWith(f.match) && f.times > 0);
   if (injected) {
     injected.times--;
     return fail(injected.stderr);
+  }
+  // The request lands on GitHub, but the client sees a failure (#45).
+  const lost = lossApplied
+    ? undefined
+    : (state.lostResponses ?? []).find((f) => args.join(" ").includes(f.match) && f.times > 0);
+  if (lost) {
+    lost.times--;
+    handle(state, args, { input, cwd, lossApplied: true });
+    return fail(lost.stderr ?? "HTTP 502: Bad Gateway");
   }
   if (args[0] === "--version") return ok("gh version 2.100.0 (2026-09-03)\n");
   if (verb === "auth status") {

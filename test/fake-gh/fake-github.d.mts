@@ -40,6 +40,8 @@ export interface FakeState {
   scopes: string[] | null;
   repos: Record<string, FakeRepo>;
   orgDotGithub: Record<string, string[]>;
+  /** Calls that take effect but return a failure to the client. */
+  lostResponses?: { match: string; times: number; stderr?: string }[];
   failures: { match: string; stderr: string; times: number }[];
   nextId: number;
   calls: string[][];
@@ -50,6 +52,6 @@ export function newRepo(overrides?: Partial<FakeRepo>): FakeRepo;
 export function handle(
   state: FakeState,
   args: string[],
-  opts?: { input?: string; cwd?: string },
+  opts?: { input?: string; cwd?: string; lossApplied?: boolean },
 ): { code: number; stdout: string; stderr: string };
 export function fakeGithubRunner(state: FakeState, realRunner: Runner): Runner;
