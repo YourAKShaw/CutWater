@@ -34,11 +34,43 @@ export interface FakeRepo {
   runLogs: Record<string, string>;
 }
 
+export interface FakeProjectField {
+  id: string;
+  name: string;
+  dataType: "TEXT" | "SINGLE_SELECT" | "DATE" | "NUMBER";
+  options: { id: string; name: string }[];
+}
+
+export interface FakeProjectItem {
+  id: string;
+  /** The issue or pull request URL. */
+  contentUrl: string;
+  /** Field id → option id (single select) or the value. */
+  fieldValues: Record<string, string | number>;
+}
+
+export interface FakeProject {
+  number: number;
+  id: string;
+  title: string;
+  closed: boolean;
+  public?: boolean;
+  readme?: string;
+  shortDescription?: string;
+  linkedRepos: string[];
+  fields: FakeProjectField[];
+  items: FakeProjectItem[];
+}
+
 export interface FakeState {
   login: string;
   authenticated: boolean;
   scopes: string[] | null;
   repos: Record<string, FakeRepo>;
+  /** Projects (V2) by owner login. */
+  projects: Record<string, FakeProject[]>;
+  /** Owners that are organisations; any other owner is a user. */
+  orgs?: string[];
   orgDotGithub: Record<string, string[]>;
   /** Calls that take effect but return a failure to the client. */
   lostResponses?: { match: string; times: number; stderr?: string }[];

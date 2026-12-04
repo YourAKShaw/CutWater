@@ -5,6 +5,7 @@
 // through gh. Used directly by unit tests and through test/fake-gh/bin/gh
 // by integration tests. Unsupported commands fail loudly (exit 2).
 import { execFileSync } from "node:child_process";
+import { handleProject } from "./projects.mjs";
 
 export function newState(overrides = {}) {
   return {
@@ -12,6 +13,7 @@ export function newState(overrides = {}) {
     authenticated: true,
     scopes: ["gist", "read:org", "repo", "workflow"],
     repos: {},
+    projects: {},
     orgDotGithub: {},
     failures: [],
     nextId: 100,
@@ -125,7 +127,7 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
       isInOrganization: Boolean(repo.isInOrganization),
     });
   }
-  if (verb === "project list") return json({ projects: [], totalCount: 0 });
+  if (args[0] === "project") return handleProject(state, args);
   if (verb === "repo create") {
     const name = args[2];
     if (state.repos[name])
