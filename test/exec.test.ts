@@ -380,5 +380,15 @@ test("a create with a lost response is never resent blindly", async () => {
     }),
   );
   assert.equal(attempts, 4);
-  assert.equal(lookups, 3);
+  assert.equal(lookups, 4);
+
+  // The last attempt lands but its response is lost: reconciled, not reported as failed.
+  attempts = 0;
+  lookups = 0;
+  const late = await gh(ctx, post, {
+    input: "{}",
+    reconcile: async () => (++lookups === 4 ? { code: 0, stdout: '{"id":9}', stderr: "" } : null),
+  });
+  assert.equal(late.stdout, '{"id":9}');
+  assert.equal(attempts, 4);
 });

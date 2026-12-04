@@ -700,24 +700,16 @@ async function run(ctx, cmd, args, opts = {}) {
       throw new CutwaterError("USAGE", `git ${args.join(" ")} failed: ${result.stderr.trim()}`);
     }
     const failure = classifyGhFailure(result.stderr);
-    if (failure.transient && attempt < MAX_RETRIES) {
-      if (!isReplaySafe(cmd, args)) {
-        if (opts.reconcile === void 0) {
-          if (opts.allowFailure) return result;
-          throw new CutwaterError(
-            "REMOTE",
-            `gh ${args.slice(0, 2).join(" ")} failed with an unknown outcome: ${firstLine(result.stderr)}. It may have succeeded; check before running it again`,
-            {
-              status: failure.status,
-              stderr: result.stderr.trim().slice(0, 2e3),
-              unknownOutcome: true
-            }
-          );
-        }
-        const found = await opts.reconcile();
-        log(ctx, { cmd, args, mutating, reconciled: found !== null, attempt });
-        if (found !== null) return found;
+    if (failure.transient && !isReplaySafe(cmd, args)) {
+      if (opts.reconcile === void 0) {
+        if (opts.allowFailure) return result;
+        throw unknownOutcome(args, result, failure.status);
       }
+      const found = await opts.reconcile();
+      log(ctx, { cmd, args, mutating, reconciled: found !== null, attempt });
+      if (found !== null) return found;
+    }
+    if (failure.transient && attempt < MAX_RETRIES) {
       const delay = ctx.retryBaseMs * 2 ** attempt * (1 + Math.random() * 0.5);
       attempt++;
       await sleep(delay);
@@ -734,6 +726,13 @@ async function run(ctx, cmd, args, opts = {}) {
       remediationFor(result.stderr, failure, args) ?? void 0
     );
   }
+}
+function unknownOutcome(args, result, status2) {
+  return new CutwaterError(
+    "REMOTE",
+    `gh ${args.slice(0, 2).join(" ")} failed with an unknown outcome: ${firstLine(result.stderr)}. It may have succeeded; check before running it again`,
+    { status: status2, stderr: result.stderr.trim().slice(0, 2e3), unknownOutcome: true }
+  );
 }
 function firstLine(text) {
   return (text.trim().split("\n")[0] ?? "").slice(0, 300) || "no error output";

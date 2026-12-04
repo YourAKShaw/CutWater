@@ -583,25 +583,18 @@ export async function run(
       throw new CutwaterError("USAGE", `git ${args.join(" ")} failed: ${result.stderr.trim()}`);
     }
     const failure = classifyGhFailure(result.stderr);
-    if (failure.transient && attempt < MAX_RETRIES) {
-      // A lost response may hide a create that succeeded (#45): check before resending.
-      if (!isReplaySafe(cmd, args)) {
-        if (opts.reconcile === undefined) {
-          if (opts.allowFailure) return result;
-          throw new CutwaterError(
-            "REMOTE",
-            `gh ${args.slice(0, 2).join(" ")} failed with an unknown outcome: ${firstLine(result.stderr)}. It may have succeeded; check before running it again`,
-            {
-              status: failure.status,
-              stderr: result.stderr.trim().slice(0, 2000),
-              unknownOutcome: true,
-            },
-          );
-        }
-        const found = await opts.reconcile();
-        log(ctx, { cmd, args, mutating, reconciled: found !== null, attempt });
-        if (found !== null) return found;
+    // A lost response may hide a create that succeeded (#45): check before resending,
+    // and after the last attempt too, so a landed mutation is never reported as failed.
+    if (failure.transient && !isReplaySafe(cmd, args)) {
+      if (opts.reconcile === undefined) {
+        if (opts.allowFailure) return result;
+        throw unknownOutcome(args, result, failure.status);
       }
+      const found = await opts.reconcile();
+      log(ctx, { cmd, args, mutating, reconciled: found !== null, attempt });
+      if (found !== null) return found;
+    }
+    if (failure.transient && attempt < MAX_RETRIES) {
       const delay = ctx.retryBaseMs * 2 ** attempt * (1 + Math.random() * 0.5);
       attempt++;
       await sleep(delay);
@@ -618,6 +611,19 @@ export async function run(
       remediationFor(result.stderr, failure, args) ?? undefined,
     );
   }
+}
+
+/** A non-replay-safe call failed in a way that may hide its success. */
+export function unknownOutcome(
+  args: string[],
+  result: RunResult,
+  status: number | null,
+): CutwaterError {
+  return new CutwaterError(
+    "REMOTE",
+    `gh ${args.slice(0, 2).join(" ")} failed with an unknown outcome: ${firstLine(result.stderr)}. It may have succeeded; check before running it again`,
+    { status, stderr: result.stderr.trim().slice(0, 2000), unknownOutcome: true },
+  );
 }
 
 function firstLine(text: string): string {
