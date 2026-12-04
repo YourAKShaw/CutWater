@@ -77,7 +77,9 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
   const injected = lossApplied
     ? undefined
     : state.failures.find((f) => verb.startsWith(f.match) && f.times > 0);
-  if (injected) {
+  // `skip` lets matching calls through first, so a test can fail the third one.
+  if (injected && (injected.skip ?? 0) > 0) injected.skip--;
+  else if (injected) {
     injected.times--;
     return fail(injected.stderr);
   }

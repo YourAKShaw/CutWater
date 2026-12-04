@@ -263,3 +263,45 @@ test("scopes: none blocks reads, read:project allows only reads", () => {
   state.scopes = null;
   assert.equal(create(state, "Second").code, 0);
 });
+
+test("an injected failure can hit the third item-edit only", () => {
+  const state = world();
+  const project = create(state).data;
+  const item = gh(
+    state,
+    "project",
+    "item-add",
+    "1",
+    "--owner",
+    "@me",
+    "--url",
+    "https://github.com/octocat/demo/issues/6",
+    "--format",
+    "json",
+  ).data;
+  const status = state.projects.octocat?.[0]?.fields.find((f) => f.name === "Status");
+  assert.ok(status);
+  const stderr =
+    "GraphQL: Something went wrong while executing your query. (updateProjectV2ItemFieldValue)";
+  state.failures.push({ match: "project item-edit", stderr, times: 1, skip: 2 });
+  const codes = status.options
+    .concat(status.options)
+    .slice(0, 4)
+    .map(
+      (option) =>
+        gh(
+          state,
+          "project",
+          "item-edit",
+          "--id",
+          item.id,
+          "--project-id",
+          project.id,
+          "--field-id",
+          status.id,
+          "--single-select-option-id",
+          option.id,
+        ).code,
+    );
+  assert.deepEqual(codes, [0, 0, 1, 0]);
+});

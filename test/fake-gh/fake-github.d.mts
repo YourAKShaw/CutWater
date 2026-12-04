@@ -76,7 +76,8 @@ export interface FakeState {
   lostResponses?: { match: string; times: number; stderr?: string }[];
   /** Act as a GitHub App installation token: GET /user is refused. */
   appToken?: boolean;
-  failures: { match: string; stderr: string; times: number }[];
+  /** Fail `times` calls whose verb starts with `match`, after letting `skip` through. */
+  failures: { match: string; stderr: string; times: number; skip?: number }[];
   nextId: number;
   calls: string[][];
 }
