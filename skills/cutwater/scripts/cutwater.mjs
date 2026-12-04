@@ -3474,11 +3474,12 @@ async function authInfo(ctx) {
 ${status2.stderr}`;
   return { installed: true, authenticated: status2.code === 0, version, scopes: parseScopes(text) };
 }
-function parseActiveAccount(statusText) {
+function parseActiveAccount(statusText, host = "github.com") {
   let current = null;
   for (const line of statusText.split("\n")) {
-    const account = /Logged in to \S+ account (\S+)/.exec(line);
-    if (account) current = account[1] ?? null;
+    const account = /Logged in to (\S+) account (\S+)/.exec(line);
+    if (account)
+      current = account[1]?.toLowerCase() === host.toLowerCase() ? account[2] ?? null : null;
     else if (/Active account:\s*true/.test(line) && current !== null) return current;
   }
   return null;
@@ -3493,8 +3494,11 @@ async function viewerLogin(ctx) {
     login = JSON.parse(result.stdout).login;
   } else if (/not accessible by integration/i.test(result.stderr)) {
     const status2 = await gh(ctx, ["auth", "status"], { allowFailure: true });
-    login = parseActiveAccount(`${status2.stdout}
-${status2.stderr}`);
+    login = parseActiveAccount(
+      `${status2.stdout}
+${status2.stderr}`,
+      process.env.GH_HOST || "github.com"
+    );
     if (typeof login !== "string" || !isBotLogin(login))
       throw new CutwaterError(
         "AUTH",

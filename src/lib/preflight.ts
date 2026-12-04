@@ -112,11 +112,13 @@ export async function authInfo(ctx: ExecContext): Promise<AuthInfo> {
  * The login of gh's active account, from `gh auth status`. Works for App
  * installation tokens, which cannot call `GET /user`.
  */
-export function parseActiveAccount(statusText: string): string | null {
+export function parseActiveAccount(statusText: string, host = "github.com"): string | null {
   let current: string | null = null;
   for (const line of statusText.split("\n")) {
-    const account = /Logged in to \S+ account (\S+)/.exec(line);
-    if (account) current = account[1] ?? null;
+    // Each host has its own active account; only `host` answers for `gh api user`.
+    const account = /Logged in to (\S+) account (\S+)/.exec(line);
+    if (account)
+      current = account[1]?.toLowerCase() === host.toLowerCase() ? (account[2] ?? null) : null;
     else if (/Active account:\s*true/.test(line) && current !== null) return current;
   }
   return null;
@@ -136,7 +138,10 @@ export async function viewerLogin(ctx: ExecContext): Promise<string> {
     // An App installation token: GET /user is closed to it (#39), but gh
     // still knows which account the token belongs to.
     const status = await gh(ctx, ["auth", "status"], { allowFailure: true });
-    login = parseActiveAccount(`${status.stdout}\n${status.stderr}`);
+    login = parseActiveAccount(
+      `${status.stdout}\n${status.stderr}`,
+      process.env.GH_HOST || "github.com",
+    );
     if (typeof login !== "string" || !isBotLogin(login))
       throw new CutwaterError(
         "AUTH",

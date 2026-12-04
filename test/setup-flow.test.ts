@@ -537,6 +537,17 @@ test("parses the active account from gh auth status", () => {
   ].join("\n");
   assert.equal(parseActiveAccount(text), "yourakshawai[bot]");
   assert.equal(parseActiveAccount(text.replace("true", "false")), null);
+  // An Enterprise host listed first must not answer for github.com.
+  const twoHosts = [
+    "ghe.example.com",
+    "  ✓ Logged in to ghe.example.com account octocat (keyring)",
+    "  - Active account: true",
+    "github.com",
+    "  ✓ Logged in to github.com account yourakshawai[bot] (GH_TOKEN)",
+    "  - Active account: true",
+  ].join("\n");
+  assert.equal(parseActiveAccount(twoHosts), "yourakshawai[bot]");
+  assert.equal(parseActiveAccount(twoHosts, "ghe.example.com"), "octocat");
   assert.equal(isBotLogin("yourakshawai[bot]"), true);
   assert.equal(isBotLogin("YourAKShaw"), false);
 });
