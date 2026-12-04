@@ -187,11 +187,36 @@ function listOutput(args, key, entries, totalCount) {
   return ok(entries.map((e) => `${e.number ?? e.id}\t${e.title ?? e.name}`).join("\n") + "\n");
 }
 
+/**
+ * samples/projects/err-missing-scope.txt: a read without `read:project`. A
+ * write with only `read:project` names `project` the same way (gh checks
+ * scopes before the call). `scopes: null` is a fine-grained token: allowed.
+ */
+function scopeError(state, write) {
+  if (state.scopes === null) return null;
+  const has = (scope) => state.scopes.includes(scope);
+  const missing = has("project")
+    ? null
+    : write
+      ? "project"
+      : has("read:project")
+        ? null
+        : "read:project";
+  return missing === null
+    ? null
+    : fail(
+        `error: your authentication token is missing required scopes [${missing}]\nTo request it, run:  gh auth refresh -s ${missing}`,
+      );
+}
+
 /** Handle one `gh project …` call. */
 export function handleProject(state, args) {
   const sub = args[1] ?? "";
   if (!READS.has(sub) && !WRITES.has(sub))
     return fail(`fake gh: unsupported command gh ${args.join(" ")}`, 2);
+
+  const denied = scopeError(state, WRITES.has(sub));
+  if (denied) return denied;
 
   if (sub === "list") {
     const owner = ownerOf(state, args);

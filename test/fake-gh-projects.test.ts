@@ -247,3 +247,19 @@ test("every project call, mutations included, is recorded", () => {
     ["create", "link"],
   );
 });
+
+test("scopes: none blocks reads, read:project allows only reads", () => {
+  const state = world();
+  create(state);
+  state.scopes = ["repo"];
+  const read = gh(state, "project", "view", "1", "--owner", "@me", "--format", "json");
+  assert.equal(read.code, 1);
+  assert.equal(read.stderr.trim(), sampleText("err-missing-scope.txt"));
+  state.scopes = ["repo", "read:project"];
+  assert.equal(gh(state, "project", "view", "1", "--owner", "@me", "--format", "json").code, 0);
+  const write = create(state, "Second");
+  assert.match(write.stderr, /missing required scopes \[project\]/);
+  assert.equal(state.projects.octocat?.length, 1);
+  state.scopes = null;
+  assert.equal(create(state, "Second").code, 0);
+});
