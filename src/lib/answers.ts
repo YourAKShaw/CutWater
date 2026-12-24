@@ -83,6 +83,8 @@ export interface Answers {
   acceptOrgDefaults: boolean;
   /** The maintainer's own bots (`my-app[bot]`), trusted by `cw read`. Missing keeps the recorded list. */
   trustedBots?: string[];
+  /** Third-party review bots (`coderabbitai[bot]`) this repository opts in to. Off unless listed. */
+  trustedReviewers?: string[];
 }
 
 export interface DefaultsInput {
@@ -97,6 +99,8 @@ export interface DefaultsInput {
   linkedProjects?: LinkedProject[] | null;
   /** The token cannot read Projects; the interview shows 🔒 on the Projects line. */
   projectScopeMissing?: boolean;
+  /** Review bots that commented on recent pull requests; the interview asks only about these. */
+  reviewBots?: string[];
 }
 
 export interface DefaultsResult {
@@ -117,6 +121,10 @@ export function defaultAnswers(input: DefaultsInput): DefaultsResult {
     );
   if (input.projectScopeMissing)
     notes.push("Projects: 🔒 needs `gh auth refresh -s project` before a board can be set up.");
+  if (input.reviewBots !== undefined && input.reviewBots.length > 0)
+    notes.push(
+      `Review bots have commented here: ${input.reviewBots.join(", ")}. Ask whether \`cw read\` may show their text without a yes each time (trustedReviewers); the default is no. Their text can quote attacker-controlled PR content.`,
+    );
   return {
     answers: {
       name: detection.name,
@@ -239,7 +247,8 @@ export function validateAnswers(input: unknown): Answers {
       seed: false,
     };
   }
-  if (a.trustedBots !== undefined) problems.push(...botListProblems("trustedBots", a.trustedBots));
+  for (const key of ["trustedBots", "trustedReviewers"])
+    if (a[key] !== undefined) problems.push(...botListProblems(key, a[key]));
   if (a.project !== undefined) problems.push(...projectProblems(a.project, a.repo));
   if (problems.length > 0) {
     throw new CutwaterError("VALIDATION", `answers.json is invalid: ${problems.join("; ")}`, {

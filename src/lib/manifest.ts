@@ -84,6 +84,8 @@ export interface Manifest {
     securityContact?: string;
     /** v2 only. The maintainer's own bots, trusted by `cw read`. */
     trustedBots?: string[];
+    /** v2 only. Third-party review bots the repository opted in to. */
+    trustedReviewers?: string[];
   };
   applied: {
     files: Record<string, ManifestFile>;
@@ -113,9 +115,10 @@ const CHOICE_KEYS = new Set([
   "maintainer",
   "securityContact",
   "trustedBots",
+  "trustedReviewers",
 ]);
 /** Choices that only a v2 manifest may hold; choosing one upgrades the manifest. */
-const V2_CHOICES = ["project", "trustedBots"] as const;
+const V2_CHOICES = ["project", "trustedBots", "trustedReviewers"] as const;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -200,8 +203,8 @@ export function validateManifest(value: unknown): string[] {
     for (const key of V2_CHOICES)
       if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
     if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
-    if ("trustedBots" in choices)
-      errors.push(...botListProblems("choices.trustedBots", choices.trustedBots));
+    for (const key of ["trustedBots", "trustedReviewers"] as const)
+      if (key in choices) errors.push(...botListProblems(`choices.${key}`, choices[key]));
   }
 
   const applied = value.applied;
@@ -405,9 +408,11 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
   );
   const project = input.project ?? input.previous?.project;
   const choices = choicesFrom(input.answers);
-  // An answers file that does not mention the list keeps the recorded one; [] clears it.
-  const trustedBots = input.answers.trustedBots ?? input.previous?.choices.trustedBots ?? [];
-  if (trustedBots.length > 0) choices.trustedBots = [...trustedBots];
+  // An answers file that does not mention a list keeps the recorded one; [] clears it.
+  for (const key of ["trustedBots", "trustedReviewers"] as const) {
+    const list = input.answers[key] ?? input.previous?.choices[key] ?? [];
+    if (list.length > 0) choices[key] = [...list];
+  }
   const v2 =
     project !== undefined ||
     input.previous?.schemaVersion === 2 ||

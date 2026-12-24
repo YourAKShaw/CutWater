@@ -33,7 +33,7 @@ import { lintCommit } from "./lib/commitlint.ts";
 import { detect } from "./lib/detect.ts";
 import { CutwaterError, EXIT, exitCodeFor } from "./lib/errors.ts";
 import { createContext, type ExecContext } from "./lib/exec.ts";
-import { react, status, wikiCheck } from "./lib/github.ts";
+import { react, reviewBots, status, wikiCheck } from "./lib/github.ts";
 import { applyLabels, desiredLabels, diffLabels, listLabels } from "./lib/labels.ts";
 import {
   buildManifest,
@@ -266,7 +266,10 @@ async function cmdDefaults(env: Env): Promise<number> {
     if (access === "none") projectScopeMissing = true;
     else linked = await linkedProjects(env.ctx, repo);
   }
+  const trust = loadTrust(env.root);
+  const bots = info !== null && repo ? await reviewBots(env.ctx, repo) : [];
   const result = defaultAnswers({
+    reviewBots: bots.filter((bot) => !trust.bots.has(bot) && !trust.reviewers.has(bot)),
     linkedProjects: linked,
     projectScopeMissing,
     detection: detect(env.root),

@@ -56,6 +56,29 @@ export async function react(
   }
 }
 
+/** Bots that comment on pull requests but do not review them. */
+const NOT_REVIEWERS = new Set(["github-actions[bot]", "dependabot[bot]", "renovate[bot]"]);
+
+/**
+ * Logins of bots that left review comments on recent pull requests. Reads
+ * only who wrote them, never the text. Best-effort: a failure means none.
+ */
+export async function reviewBots(ctx: ExecContext, repo: string): Promise<string[]> {
+  const result = await gh(
+    ctx,
+    ["api", `repos/${repo}/pulls/comments?per_page=100&sort=created&direction=desc`],
+    { allowFailure: true },
+  );
+  if (result.code !== 0) return [];
+  const rows = JSON.parse(result.stdout) as { user?: { login?: string; type?: string } | null }[];
+  const logins = rows.flatMap(({ user }) =>
+    user?.type === "Bot" && user.login !== undefined && !NOT_REVIEWERS.has(user.login)
+      ? [user.login]
+      : [],
+  );
+  return [...new Set(logins)].sort();
+}
+
 interface IssueRow {
   number: number;
   title: string;

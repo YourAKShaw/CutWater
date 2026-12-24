@@ -34,7 +34,7 @@ export interface InjectionSignal {
   excerpt: string;
 }
 
-export type TrustReason = "collaborator" | "own-bot";
+export type TrustReason = "collaborator" | "own-bot" | "reviewer";
 
 export interface ContentItem {
   source: string;
@@ -162,9 +162,9 @@ export function trustOf(
   trust: TrustList,
 ): TrustReason | null {
   if (isTrusted(association)) return "collaborator";
-  if (user?.type === "Bot" && user.login !== undefined && trust.bots.has(user.login))
-    return "own-bot";
-  return null;
+  if (user?.type !== "Bot" || user.login === undefined) return null;
+  if (trust.bots.has(user.login)) return "own-bot";
+  return trust.reviewers.has(user.login) ? "reviewer" : null;
 }
 
 interface RestItem {
@@ -334,6 +334,7 @@ export async function readRunLog(
 const TRUST_LABEL: Record<TrustReason, string> = {
   collaborator: "collaborator",
   "own-bot": "trusted bot (yours)",
+  reviewer: "trusted reviewer (opt-in)",
 };
 
 /** Human-readable form: every text block fenced as untrusted data. */
