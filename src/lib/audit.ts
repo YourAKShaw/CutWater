@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Phase 0 audit: checks a repository against the A1–A17 checklist in
+ * Phase 0 audit: checks a repository against the A1–A18 checklist in
  * references/init-checklist.md and classifies it. Read-only.
  */
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { gh, type ExecContext } from "./exec.ts";
 import { findFile, listDir } from "./fsutil.ts";
 import { desiredLabels, diffLabels, listLabels } from "./labels.ts";
 import { readManifest, type Manifest } from "./manifest.ts";
+import { checkProject } from "./project.ts";
 import { findRuleset } from "./ruleset.ts";
 import type { RepoInfo } from "./preflight.ts";
 
@@ -211,7 +212,27 @@ const FIX: Record<string, string> = {
   A14: "gh label create --force",
   A15: "ruleset API (gated)",
   A16: "write manifest",
+  A18: "`plan`, then `project ensure` (gated)",
 };
+
+/** A18: the chosen Project, checked live. What cannot be checked never counts against setup. */
+async function projectItem(
+  ctx: ExecContext,
+  manifest: Manifest | null,
+  repo: string | null,
+): Promise<AuditItem> {
+  const recorded = manifest?.project;
+  const item = (status: ItemStatus, detail: string, found: string | null = null): AuditItem => ({
+    ...{ id: "A18", title: "GitHub Project", status, found, detail, fix: FIX.A18 ?? "" },
+    required: status === "pass" || status === "fail",
+  });
+  if (manifest?.choices.project?.enabled !== true) return item("n/a", "not chosen");
+  if (recorded === undefined) return item("fail", "chosen, but not set up yet");
+  if (repo === null) return item("unknown", "needs a reachable GitHub repository");
+  const health = await checkProject(ctx, recorded, repo);
+  const renamed = health.renamed.length > 0 ? `; renamed: ${health.renamed.join(", ")}` : "";
+  return item(health.status, `${health.detail}${renamed}`, recorded.url);
+}
 
 export interface AuditOptions {
   root: string;
@@ -412,6 +433,8 @@ export async function audit(ctx: ExecContext, opts: AuditOptions): Promise<Audit
     fix: "scaffold",
   });
 
+  items.push(await projectItem(ctx, manifestRead.manifest, online ? opts.repo : null));
+
   const requiredItems = items.filter((item) => item.required);
   const passing = (item: AuditItem) =>
     item.status === "pass" || (item.status === "org-default" && acceptOrg);
@@ -421,7 +444,7 @@ export async function audit(ctx: ExecContext, opts: AuditOptions): Promise<Audit
   else if (requiredItems.every(passing)) classification = "fully-set-up";
   else classification = "partially-set-up";
 
-  if (opts.offline) notes.push("Offline mode: remote checks (A1, A14, A15) were not run.");
+  if (opts.offline) notes.push("Offline mode: remote checks (A1, A14, A15, A18) were not run.");
   if (orgDefaultsPending.length > 0) {
     notes.push(
       `Org-level defaults cover ${orgDefaultsPending.join(", ")}; ask the user whether they count, then re-run with --accept-org-defaults.`,

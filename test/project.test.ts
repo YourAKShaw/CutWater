@@ -356,3 +356,63 @@ test("cw project ensure needs the project scope", () => {
   w.setState((state) => void (state.scopes = ["repo", "read:project"]));
   assert.equal(ensure(...YES).code, 3);
 });
+
+// ── audit A18 ──────────────────────────────────────────────────────────────
+
+test("A18 checks the recorded board live, by id, and never writes", () => {
+  const { w, ensure } = projectWorld();
+  const a18 = (...flags: string[]) => {
+    const report = w.cli(["audit", "--json", ...flags]).json() as {
+      items: { id: string; status: string; required: boolean; detail: string }[];
+    };
+    const item = report.items.find((entry) => entry.id === "A18");
+    assert.ok(item);
+    return item;
+  };
+  const change = (mutate: (project: FakeProject) => void) => {
+    const saved = JSON.stringify(w.state());
+    w.setState((state) => {
+      const project = state.projects.octocat?.[0];
+      if (project) mutate(project);
+    });
+    const item = a18();
+    w.setState((state) => Object.assign(state, JSON.parse(saved)));
+    return item;
+  };
+  assert.equal(a18().status, "n/a");
+  assert.equal(ensure(...YES).code, 0);
+  const count = w.ghCalls().filter(MUTATING).length;
+  assert.equal(a18().status, "pass");
+  const renamed = change((project) => {
+    const priority = project.fields.find((f) => f.name === "Priority");
+    if (priority) priority.name = "Prio";
+  });
+  assert.equal(renamed.status, "pass");
+  assert.match(renamed.detail, /renamed: "Priority" → "Prio"/);
+  const cases: [RegExp, (project: FakeProject) => void][] = [
+    [/no longer exists/, (project) => void (project.number = 9)],
+    [/is closed/, (project) => void (project.closed = true)],
+    [/not linked/, (project) => void (project.linkedRepos = [])],
+    [/different board/, (project) => void (project.id = "PVT_new")],
+    [
+      /missing on the board: the Status option Done, the Priority field/,
+      (project) => {
+        project.fields = project.fields.filter((f) => f.name !== "Priority");
+        project.fields.find((f) => f.name === "Status")?.options.pop();
+      },
+    ],
+  ];
+  for (const [detail, mutate] of cases) {
+    const item = change(mutate);
+    assert.equal(item.status, "fail");
+    assert.equal(item.required, true);
+    assert.match(item.detail, detail);
+  }
+  assert.equal(a18("--offline").status, "unknown");
+  w.setState((state) => void (state.scopes = ["repo", "workflow"]));
+  const blind = a18();
+  assert.equal(blind.status, "unknown");
+  assert.equal(blind.required, false);
+  assert.match(blind.detail, /gh auth refresh -s project/);
+  assert.equal(w.ghCalls().filter(MUTATING).length, count);
+});
