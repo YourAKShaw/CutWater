@@ -96,7 +96,7 @@ function classifyGhFailure(stderr) {
   if (status2 === 403 || text.includes("resource not accessible") || text.includes("missing required scope") || text.includes("requires the") || text.includes("must have admin rights")) {
     return { code: "SCOPE", transient: false, status: status2 };
   }
-  if (status2 === 404 || text.includes("could not resolve to a repository") || text.includes("could not resolve to a projectv2") || text.includes("not found")) {
+  if (status2 === 404 || text.includes("could not resolve to a repository") || text.includes("could not resolve to a projectv2") || text.includes("could not resolve to a node") || text.includes("not found")) {
     return { code: "NOT_FOUND", transient: false, status: status2 };
   }
   if (status2 === 409 || text.includes("already exists") || text.includes("already_exists")) {
@@ -376,6 +376,43 @@ function detect(root) {
   return { stack, evidence, name, description };
 }
 
+// src/lib/graphql.ts
+var projectPinned = (variables, scope) => typeof variables.id === "string" && scope.projectIds.has(variables.id) ? null : "the Project is not verified as the pinned owner's";
+var GRAPHQL = {
+  /** Fields with their data type; `gh project field-list` reports neither type nor color. */
+  projectFields: {
+    write: false,
+    document: "query CutwaterProjectFields($id:ID!){node(id:$id){... on ProjectV2{fields(first:100){nodes{... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name color description}}}}}}}",
+    refuse: projectPinned
+  },
+  /** Replaces the whole option list, so every existing option must be sent with its id. */
+  updateFieldOptions: {
+    write: true,
+    document: "mutation CutwaterFieldOptions($fieldId:ID!,$options:[ProjectV2SingleSelectFieldOptionInput!]!){updateProjectV2Field(input:{fieldId:$fieldId,singleSelectOptions:$options}){projectV2Field{... on ProjectV2SingleSelectField{id options{id name}}}}}",
+    refuse: (variables, scope) => typeof variables.fieldId === "string" && scope.projectFieldIds.has(variables.fieldId) ? null : "the field is not verified as part of the pinned owner's Project"
+  }
+};
+function operationOf(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body ?? "");
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object") return null;
+  const { query, variables, ...rest } = parsed;
+  if (Object.keys(rest).length > 0 || variables === null || typeof variables !== "object")
+    return null;
+  for (const [name, operation] of Object.entries(GRAPHQL))
+    if (operation.document === query)
+      return {
+        name,
+        operation,
+        variables
+      };
+  return null;
+}
+
 // src/lib/exec.ts
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -427,6 +464,7 @@ function createContext(overrides = {}) {
     repo: null,
     viewer: null,
     projectIds: /* @__PURE__ */ new Set(),
+    projectFieldIds: /* @__PURE__ */ new Set(),
     planned: [],
     retryBaseMs: envBase !== void 0 && envBase !== "" ? Number(envBase) : DEFAULT_RETRY_BASE_MS,
     logFile: process.env.CUTWATER_LOG ?? null,
@@ -557,11 +595,15 @@ function parseApiArgs(args) {
   }
   return { method: method ?? (sendsBody ? "POST" : "GET"), path: path ?? "" };
 }
-function isMutating(cmd, args) {
+function isGraphql(args) {
+  return args[0] === "api" && args[1] === "graphql";
+}
+function isMutating(cmd, args, input) {
   if (cmd !== "gh") return false;
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (GH_WRITE.has(verb)) return true;
   if (args[0] === "project") return PROJECT_VERBS[args[1] ?? ""]?.write ?? false;
+  if (isGraphql(args)) return operationOf(input)?.operation.write ?? true;
   if (args[0] === "api") return parseApiArgs(args).method !== "GET";
   return false;
 }
@@ -589,6 +631,20 @@ function assertAllowed(cmd, args, pinnedRepo, scope = {}) {
   if (args[0] === "--version") return;
   if (args[0] === "project") {
     assertProjectCall(args, pinnedRepo, scope);
+    return;
+  }
+  if (isGraphql(args)) {
+    if (args.length !== 4 || args[2] !== "--input" || args[3] !== "-")
+      throw forbidden("gh api graphql takes only --input - from cutwater");
+    const found = operationOf(scope.input);
+    if (found === null)
+      throw forbidden("gh api graphql: the query is not one of cutwater's registered documents");
+    const refusal = found.operation.refuse(found.variables, {
+      pinnedRepo,
+      projectIds: scope.projectIds ?? /* @__PURE__ */ new Set(),
+      projectFieldIds: scope.projectFieldIds ?? /* @__PURE__ */ new Set()
+    });
+    if (refusal !== null) throw forbidden(`gh api graphql ${found.name}: ${refusal}`);
     return;
   }
   if (args[0] === "api") {
@@ -737,8 +793,8 @@ function log(ctx, entry) {
   } catch {
   }
 }
-function isReplaySafe(cmd, args) {
-  if (!isMutating(cmd, args)) return true;
+function isReplaySafe(cmd, args, input) {
+  if (!isMutating(cmd, args, input)) return true;
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (verb === "label create") return args.includes("--force");
   if (args[0] === "project") return !PROJECT_NO_RETRY.has(args[1] ?? "");
@@ -751,8 +807,13 @@ function isReplaySafe(cmd, args) {
 }
 var sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms));
 async function run(ctx, cmd, args, opts = {}) {
-  assertAllowed(cmd, args, ctx.repo, { viewer: ctx.viewer, projectIds: ctx.projectIds });
-  const mutating = isMutating(cmd, args);
+  assertAllowed(cmd, args, ctx.repo, {
+    viewer: ctx.viewer,
+    projectIds: ctx.projectIds,
+    projectFieldIds: ctx.projectFieldIds,
+    input: opts.input
+  });
+  const mutating = isMutating(cmd, args, opts.input);
   if (mutating && ctx.dryRun) {
     ctx.planned.push({ cmd, args });
     log(ctx, { cmd, args, mutating, dryRun: true, skipped: true });
@@ -775,7 +836,7 @@ async function run(ctx, cmd, args, opts = {}) {
       throw new CutwaterError("USAGE", `git ${args.join(" ")} failed: ${result.stderr.trim()}`);
     }
     const failure = classifyGhFailure(result.stderr);
-    if (failure.transient && !isReplaySafe(cmd, args)) {
+    if (failure.transient && !isReplaySafe(cmd, args, opts.input)) {
       if (opts.reconcile === void 0) {
         if (opts.allowFailure) return result;
         throw unknownOutcome(args, result, failure.status);

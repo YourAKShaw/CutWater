@@ -341,3 +341,45 @@ export function handleProject(state, args) {
   const all = project.items.map((item) => itemListEntry(state, project, item));
   return listOutput(args, "items", all, all.length);
 }
+
+/** GraphQL documents of src/lib/graphql.ts, recognised by operation name. */
+export function handleGraphql(state, input) {
+  const { query, variables } = JSON.parse(input);
+  const name = /^(?:query|mutation) (\w+)/.exec(query)?.[1];
+  const all = Object.values(state.projects ?? {}).flat();
+  const denied = scopeError(state, name === "CutwaterFieldOptions");
+  if (denied && name !== undefined) return denied;
+  if (name === "CutwaterProjectFields") {
+    const project = all.find((p) => p.id === variables.id);
+    if (!project) return missingNode(variables.id);
+    const nodes = project.fields.map(({ id, name, dataType, options }) => ({
+      id,
+      name,
+      dataType,
+      ...(dataType === "SINGLE_SELECT" ? { options: options.map(fullOption) } : {}),
+    }));
+    return json({ data: { node: { fields: { nodes } } } });
+  }
+  if (name === "CutwaterFieldOptions") {
+    const project = all.find((p) => p.fields.some((f) => f.id === variables.fieldId));
+    const field = project?.fields.find((f) => f.id === variables.fieldId);
+    if (!project || !field) return missingNode(variables.fieldId);
+    // The list is replaced: an option sent without its id is a new one, and
+    // items set to an option that is gone lose their value (#6 spike).
+    field.options = variables.options.map((o) => ({ ...o, id: o.id ?? optionId(state) }));
+    const kept = new Set(field.options.map((o) => o.id));
+    for (const item of project.items)
+      item.fieldValues = Object.fromEntries(
+        Object.entries(item.fieldValues).filter(
+          ([id, value]) => id !== field.id || kept.has(value),
+        ),
+      );
+    return json({
+      data: { updateProjectV2Field: { projectV2Field: { id: field.id, options: field.options } } },
+    });
+  }
+  return fail(`fake gh: unsupported GraphQL operation ${name}`, 2);
+}
+
+const fullOption = (o) => ({ color: "GRAY", description: "", ...o });
+const missingNode = (id) => fail(`gh: Could not resolve to a node with the global id of '${id}'`);

@@ -131,6 +131,7 @@ export function classifyGhFailure(stderr: string): GhFailure {
     status === 404 ||
     text.includes("could not resolve to a repository") ||
     text.includes("could not resolve to a projectv2") ||
+    text.includes("could not resolve to a node") ||
     text.includes("not found")
   ) {
     return { code: "NOT_FOUND", transient: false, status };

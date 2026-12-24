@@ -135,5 +135,7 @@ export function prepare(
 export const MUTATING = (args: string[]) =>
   (args[0] === "label" && args[1] === "create") ||
   (args[0] === "repo" && args[1] === "create") ||
+  (args[0] === "project" && !["list", "view", "field-list", "item-list"].includes(args[1] ?? "")) ||
+  args.includes("#CutwaterFieldOptions") ||
   (args[0] === "api" &&
     args.some((arg, i) => (arg === "--method" || arg === "-X") && args[i + 1] !== "GET"));
