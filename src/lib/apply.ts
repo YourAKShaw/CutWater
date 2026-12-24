@@ -9,26 +9,58 @@
  * list at all, nothing is written and the result asks for confirmation
  * (exit 2). With an approval list, approved gated entries are applied and the
  * rest are declined. Before each write the file's current hash is compared
- * with the hash recorded in the plan (compare-and-set), so concurrent edits
- * are never clobbered.
+ * with the hash recorded in the plan (compare-and-set). A file that changed
+ * is a conflict: it is skipped and reported, and the others still apply.
+ * Running the same plan again skips what is already in place.
  */
 import { join } from "node:path";
+import { gitInfo, repoView } from "./preflight.ts";
 import { coderabbitNextSteps } from "./coderabbit.ts";
 import type { Answers } from "./answers.ts";
 import { validateAnswers } from "./answers.ts";
 import { CutwaterError } from "./errors.ts";
 import { gh, type ExecContext } from "./exec.ts";
-import { readText, sha256, writeTextAtomic } from "./fsutil.ts";
+import { identityOf, readText, sha256, writeIfUnchanged, writeTextAtomic } from "./fsutil.ts";
 import { applyLabels, desiredLabels, diffLabels, listLabels } from "./labels.ts";
 import { buildManifest, readManifest, serializeManifest, type ManifestFile } from "./manifest.ts";
 import type { FilePlanEntry, Plan, PlanEntry } from "./plan.ts";
 import { MANIFEST_PATH, VERSION } from "../version.ts";
 
-export type EntryResult = "created" | "updated" | "skipped" | "declined" | "failed" | "planned";
+export type EntryResult =
+  | "created"
+  | "updated"
+  | "skipped"
+  /** A create or update whose content is already there, as after an interrupted run. */
+  | "already-current"
+  /** The file changed after planning. It was not written. */
+  | "conflict"
+  | "declined"
+  | "failed"
+  | "planned";
+
+export interface EntryOutcome {
+  id: string;
+  result: EntryResult;
+  detail?: string;
+  /** Conflicts only: the content hash the plan was made from, null for no file. */
+  expected?: string | null;
+  /** Conflicts only: the content hash found instead. */
+  observed?: string | null;
+}
+
+export interface ApplySummary {
+  applied: string[];
+  alreadyCurrent: string[];
+  conflicts: string[];
+  unapproved: string[];
+  failed: string[];
+}
 
 export interface ApplyResult {
-  status: "applied" | "no-changes" | "needs-confirmation" | "dry-run" | "failed";
-  results: { id: string; result: EntryResult; detail?: string }[];
+  /** "partial": every entry that still matched was applied; the conflicts were not. */
+  status: "applied" | "partial" | "no-changes" | "needs-confirmation" | "dry-run" | "failed";
+  results: EntryOutcome[];
+  summary: ApplySummary;
   manifest: "written" | "unchanged" | "not-written" | "planned";
   pendingConfirmation: string[];
   plannedCommands: string[][];
@@ -67,6 +99,18 @@ export function validatePlan(value: unknown): Plan {
   return plan;
 }
 
+function summarize(results: EntryOutcome[]): ApplySummary {
+  const ids = (...wanted: EntryResult[]) =>
+    results.filter((item) => wanted.includes(item.result)).map((item) => item.id);
+  return {
+    applied: ids("created", "updated"),
+    alreadyCurrent: ids("skipped", "already-current"),
+    conflicts: ids("conflict"),
+    unapproved: ids("declined"),
+    failed: ids("failed"),
+  };
+}
+
 function needsApproval(entry: PlanEntry): boolean {
   return entry.gated && entry.action !== "skip";
 }
@@ -76,10 +120,21 @@ export async function applyPlan(
   plan: Plan,
   opts: ApplyOptions,
 ): Promise<ApplyResult> {
+  const result = await applyEntries(ctx, plan, opts);
+  result.summary = summarize(result.results);
+  return result;
+}
+
+async function applyEntries(
+  ctx: ExecContext,
+  plan: Plan,
+  opts: ApplyOptions,
+): Promise<ApplyResult> {
   const answers: Answers = plan.answers;
   const result: ApplyResult = {
     status: "applied",
     results: [],
+    summary: summarize([]),
     manifest: "not-written",
     pendingConfirmation: [],
     plannedCommands: [],
@@ -103,6 +158,12 @@ export async function applyPlan(
     if (entry.kind === "repo-create") {
       if (!approve(entry)) {
         result.results.push({ id: entry.id, result: "declined" });
+        continue;
+      }
+      // A retry after an interrupted run finds its own repository already there.
+      if ((await gitInfo(ctx)).originRepo === repo && (await repoView(ctx, repo)) !== null) {
+        repoAvailable = true;
+        result.results.push({ id: entry.id, result: "already-current" });
         continue;
       }
       await gh(ctx, entry.command.slice(1));
@@ -151,7 +212,7 @@ export async function applyPlan(
   for (const entry of plan.entries) {
     if (entry.kind !== "file") continue;
     const outcome = result.results.find((item) => item.id === entry.id)?.result;
-    if (outcome === "failed" || outcome === "declined") continue;
+    if (outcome === "failed" || outcome === "declined" || outcome === "conflict") continue;
     if (entry.action === "skip" && entry.reason !== "identical") continue;
     if (ctx.dryRun) {
       recorded[entry.path] = { template: entry.template, sha256: entry.newSha256 };
@@ -171,8 +232,13 @@ export async function applyPlan(
     result.manifest = "planned";
     return result;
   }
+  // The manifest describes a completed plan, so a partial one does not touch it.
   if (result.failures.length > 0) {
     result.status = "failed";
+    return result;
+  }
+  if (result.results.some((item) => item.result === "conflict")) {
+    result.status = "partial";
     return result;
   }
 
@@ -203,19 +269,31 @@ function applyFile(
   root: string,
   approved: boolean,
   result: ApplyResult,
-): { id: string; result: EntryResult; detail?: string } {
+): EntryOutcome {
   if (entry.action === "skip") return { id: entry.id, result: "skipped", detail: entry.reason };
+  // Approval comes first: a file nobody approved is never reported as anything else.
   if (!approved) return { id: entry.id, result: "declined" };
   const abs = join(root, entry.path);
-  const current = readText(abs);
-  const currentSha = current === null ? null : sha256(current);
-  if (currentSha !== entry.expectedSha256) {
-    const detail = "changed on disk since the plan was made; run plan again";
+  const conflict = (observed: string | null): EntryOutcome => ({
+    id: entry.id,
+    result: "conflict",
+    detail: "changed on disk since the plan was made and was not written; run plan again",
+    expected: entry.expectedSha256,
+    observed,
+  });
+  try {
+    const current = identityOf(abs);
+    if (current === entry.newSha256) return { id: entry.id, result: "already-current" };
+    if (current !== entry.expectedSha256) return conflict(current);
+    if (ctx.dryRun) return { id: entry.id, result: "planned" };
+    const written = writeIfUnchanged(abs, entry.content, entry.expectedSha256);
+    if (written !== true) return conflict(written.observed);
+  } catch (error) {
+    // One unwritable file must not stop the others or hide what was applied.
+    const detail = (error as Error).message;
     result.failures.push(`${entry.path}: ${detail}`);
     return { id: entry.id, result: "failed", detail };
   }
-  if (ctx.dryRun) return { id: entry.id, result: "planned" };
-  writeTextAtomic(abs, entry.content);
   result.changes++;
   return { id: entry.id, result: entry.action === "create" ? "created" : "updated" };
 }
