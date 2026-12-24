@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `cw merge-guard` can make GitHub itself refuse merges by the agent: a separate ruleset lets only one named person update the default branch, through a pull request. The status and audit item A19 say `enforced` only when that is proven, and otherwise name the gap. Suggested by [@asymmetricmind](https://x.com/asymmetricmind) and [@progerallworld](https://x.com/progerallworld) ([#24](https://github.com/YourAKShaw/CutWater/issues/24)).
 - With a recorded bot, the helper runs each gh call as the bot and falls back to your account only for calls GitHub closes to all Apps, such as Projects of a personal account. Each fallback is announced, and a missing App permission is named instead of being worked around ([#40](https://github.com/YourAKShaw/CutWater/issues/40)).
 - Setup asks whether to run as your own GitHub App bot. `cw bot guide` prints the steps for your repository, `cw bot verify --record` checks and records the bot, `cw bot token` mints a one-hour token for one repository, and audit item A20 flags a broken bot ([#41](https://github.com/YourAKShaw/CutWater/issues/41)).
 - Setup can seed a new board with up to seven user-approved issues and a "repository setup" issue that the setup PR closes. `cw issue seed` creates them as one gated batch that resumes without duplicates ([#17](https://github.com/YourAKShaw/CutWater/issues/17)).

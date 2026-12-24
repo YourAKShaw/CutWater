@@ -34,6 +34,7 @@
 | A16 | Manifest | `.github/cutwater.json` is valid against `assets/manifest.schema.json` | written by `apply` |
 | A17 | CodeRabbit config | `.coderabbit.yaml`, `.coderabbit.yml` or `.coderabbit.config.ts` in the root (YAML wins over TypeScript, so an existing TypeScript config is never shadowed); required only when the manifest records a `coderabbit` profile | scaffold |
 | A18 | GitHub Project | The recorded board exists, is open, is linked to the repository, and still has every recorded field and option, matched by id. Counts only when the manifest says Projects were chosen, and never when it cannot be checked (❔) | `cw plan`, then `cw project ensure` (gated) |
+| A19 | Human-only merge guard | `cw merge-guard status` says `enforced`. Counts only when a guard is recorded; `advisory`, `drifted` and `unavailable` fail, `unknown` does not count |
 | A20 | Bot identity | `cw bot verify` succeeds for the recorded bot. Counts only when the manifest records `identity: "bot"`; a machine without the App settings reports `unknown` |
 
 Statuses: ✅ pass, ❌ fail, 🏢 provided by org defaults, ❔ unknown (needs network or permission), ➖ not applicable.
