@@ -8,7 +8,7 @@
  * 4 conflict, 5 remote error.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { defaultAnswers, validateAnswers } from "./lib/answers.ts";
 import { applyPlan, validatePlan, type ApplyResult } from "./lib/apply.ts";
 import {
@@ -59,18 +59,20 @@ import {
   gitInfo,
   preflight,
   linkedProjects,
-  projectAccessFromScopes,
   repoView,
   resolveRepo,
   viewerLogin,
   isBotLogin,
+  projectAccessFromScopes,
+  requireProjectAccess,
+  type AuthInfo,
 } from "./lib/preflight.ts";
 import { ensureRuleset, findRuleset } from "./lib/ruleset.ts";
 import { formatMerged, formatRead, readMerged, readRunLog, readThread } from "./lib/read.ts";
 import { scanSecrets } from "./lib/secrets.ts";
 import { lintTitle, TRACKERS, type Tracker } from "./lib/title.ts";
 import { loadTrust } from "./lib/trust.ts";
-import { planProject } from "./lib/project.ts";
+import { ensureProject, planProject, type EnsureResult } from "./lib/project.ts";
 import { writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -99,6 +101,8 @@ Setup (Phase 0)
   plan --answers FILE [--out FILE]  render templates and compare with disk (read-only)
   apply --plan FILE [--yes ID,ID | --yes-file FILE | --yes none] [--dry-run]
                                     apply a plan; gated entries need explicit ids
+  project ensure --plan FILE [--yes ID,ID] [--dry-run]
+                                    create or adopt the planned Project; gated
   labels sync [--emoji] [--dry-run] create or update the standard labels
   ruleset status | ruleset ensure [--yes ruleset] [--dry-run]
   manifest validate | manifest write --answers FILE [--dry-run]
@@ -262,10 +266,11 @@ async function pinned(
   return { repo, originRepo: info.originRepo };
 }
 
-async function requireAuth(env: Env): Promise<void> {
+async function requireAuth(env: Env): Promise<AuthInfo> {
   const auth = await authInfo(env.ctx);
   if (!auth.installed) throw new CutwaterError("AUTH", "GitHub CLI (gh) is not installed");
   if (!auth.authenticated) throw new CutwaterError("AUTH", "gh is not authenticated");
+  return auth;
 }
 
 async function cmdAudit(env: Env): Promise<number> {
@@ -466,6 +471,87 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
       : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`,
   );
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+
+/** `project ensure`: the gated board step, after `apply` and before the setup commit. */
+async function cmdProject(env: Env, sub: string | undefined): Promise<number> {
+  if (sub !== "ensure")
+    throw new CutwaterError("USAGE", "Usage: project ensure --plan FILE [--yes IDS] [--dry-run]");
+  const plan = validatePlan(readJsonFile(requireFlag(env.args, "plan")));
+  const { manifest } = readManifest(env.root);
+  if (manifest === null)
+    throw new CutwaterError(
+      "USAGE",
+      "There is no valid manifest to record the board in.",
+      undefined,
+      "Run `apply` first; `project ensure` comes after it.",
+    );
+  if (manifest.repo.toLowerCase() !== plan.repo.toLowerCase())
+    throw new CutwaterError(
+      "FORBIDDEN",
+      `plan targets ${plan.repo} but the manifest names ${manifest.repo}`,
+    );
+  if (!plan.project)
+    throw new CutwaterError("USAGE", "The plan has no board: Projects are off in the answers.");
+  if (plan.project.blocked)
+    throw new CutwaterError(
+      plan.project.blocked.code === "SCOPE_PROJECT" ? "SCOPE" : "CONFLICT",
+      `The board could not be planned: ${plan.project.blocked.message}`,
+      undefined,
+      `${plan.project.blocked.remediation} Then run \`plan\` again.`,
+    );
+  // The plan file is input, so the owner is checked again against the repository.
+  const { desired } = plan.project;
+  if (desired.repo !== plan.repo || desired.owner !== plan.answers.project?.owner)
+    throw new CutwaterError("VALIDATION", "the plan's board does not match its answers");
+  const auth = await requireAuth(env);
+  requireProjectAccess(projectAccessFromScopes(auth.scopes), "write");
+  const result = await ensureProject(
+    env.ctx,
+    plan.project,
+    manifest.project ?? null,
+    approvals(env.args),
+  );
+  let written: "written" | "unchanged" | "not-written" = "not-written";
+  if (result.manifestProject !== null) {
+    const next = buildManifest({
+      previous: manifest,
+      answers: plan.answers,
+      skillVersion: VERSION,
+      files: manifest.applied.files,
+      labels: manifest.applied.labels,
+      project: result.manifestProject,
+      now: now(),
+    });
+    written = next.changed ? "written" : "unchanged";
+    if (next.changed)
+      writeTextAtomic(join(env.root, MANIFEST_PATH), serializeManifest(next.manifest));
+  }
+  const error = result.error?.toJSON() ?? null;
+  print(env.out, { ...result, error, manifest: written }, () => humanProject(result, written));
+  if (result.error !== null) return exitCodeFor(result.error.code);
+  if (result.status === "needs-confirmation") return EXIT.NEEDS_CONFIRMATION;
+  return result.status === "conflict" ? EXIT.CONFLICT : EXIT.OK;
+}
+
+function humanProject(result: EnsureResult, manifest: string): string {
+  if (result.status === "needs-confirmation")
+    return `🔒 Needs confirmation for: ${result.pendingConfirmation.join(", ")}\nShow the user the Projects section of the plan, then re-run with --yes <ids>.`;
+  const icon = { failed: "❌", conflict: "❌", declined: "ℹ️ " }[result.status as string] ?? "✅";
+  const lines = [`${icon} Project ${result.status}; manifest ${manifest}`];
+  for (const item of result.results)
+    lines.push(`  ${item.result.padEnd(15)} ${item.id}${item.detail ? ` — ${item.detail}` : ""}`);
+  if (result.project) lines.push(`📋 Project #${result.project.number}: ${result.project.url}`);
+  if (result.error) {
+    lines.push(`❌ ${result.error.message}`, `   ${result.error.remediation}`);
+    if (result.project)
+      lines.push("   The board above exists. Run `plan` again: it finds the board by its title.");
+  }
+  if (result.status === "conflict")
+    lines.push("Run `plan` again and show the user the new entries.");
+  if (result.followUps.length > 0)
+    lines.push("", "By hand on GitHub:", ...result.followUps.map((step) => `  [ ] ${step}`));
+  return lines.join("\n");
 }
 
 async function cmdManifest(env: Env, sub: string | undefined): Promise<number> {
@@ -809,6 +895,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "project":
+      return cmdProject(env, sub);
     case "manifest":
       return cmdManifest(env, sub);
     case "lint-commit":

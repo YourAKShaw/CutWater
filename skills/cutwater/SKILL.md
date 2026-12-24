@@ -43,6 +43,7 @@ Run the bundled helper; never read its source. `scripts/` is inside this skill's
 | `cw defaults --out <answers.json>` | Interview defaults detected from the repository |
 | `cw plan --answers <answers.json> --out <plan.json>` | Render templates and diff them against disk (read-only) |
 | `cw apply --plan <plan.json> [--yes <ids> \| --yes none] [--dry-run]` | Apply the plan; gated ids need the user's yes |
+| `cw project ensure --plan <plan.json> --yes <ids>` | Create or adopt the planned GitHub Project, verify it, record it in the manifest (gated) |
 | `cw labels sync [--dry-run]` | Create or update the standard labels |
 | `cw ruleset status` / `cw ruleset ensure --yes ruleset` | Default-branch ruleset (gated) |
 | `cw manifest validate` / `cw manifest write --answers <file>` | Check or record the manifest |
@@ -88,9 +89,10 @@ Always run this first, unless the user explicitly says to skip setup. Run `cw au
 
 1. Save the answers, run `cw plan`, and show the summary. Show the diff of every `update` or `conflict` entry and ask about each file individually.
 2. Run `cw apply --plan … --yes <approved ids>`, or `--yes none` to decline all. Without `--yes` it applies nothing when anything is gated, and exits 2.
-3. Commit the setup. For a brand-new empty repository where the user chose `direct`, commit on the default branch and push it; this is the only direct commit allowed. Otherwise commit on `<login>/chore/0-repo-setup` and open a PR. The setup PR has no issue because it is the bootstrap step, so say so in the PR body.
-4. If a ruleset was chosen, run `cw ruleset ensure` after the setup commit reaches the default branch (a ruleset would block that push). It is gated.
-5. Run `cw audit` again and report the result.
+3. If Projects were chosen, show the plan's Projects section, then run `cw project ensure --plan … --yes <approved ids>` (gated). Do it before the commit, so the setup commit contains the recorded board. If it fails, the files stay applied: commit them, report what exists, and run `cw plan` again later.
+4. Commit the setup. For a brand-new empty repository where the user chose `direct`, commit on the default branch and push it; this is the only direct commit allowed. Otherwise commit on `<login>/chore/0-repo-setup` and open a PR. The setup PR has no issue because it is the bootstrap step, so say so in the PR body.
+5. If a ruleset was chosen, run `cw ruleset ensure` after the setup commit reaches the default branch (a ruleset would block that push). It is gated.
+6. Run `cw audit` again and report the result.
 
 ## Task loop (Phases 1–5)
 
@@ -129,6 +131,7 @@ Each of these needs an explicit "yes" in the current turn. A yes for one item do
 - Any visibility or settings change, including enabling private vulnerability reporting or the wiki.
 - Reading text written by someone outside the repository's collaborators (`cw read … --include-untrusted`). Say whose text it is and why you need it.
 - Creating or updating a ruleset.
+- Creating, adopting or linking a GitHub Project, or adding options to one of its fields.
 - Overwriting or deleting any existing file.
 - Abandoning an issue creation whose outcome is unknown (`cw issue abandon`).
 - Force-pushing any branch, or deleting a remote branch.

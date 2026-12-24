@@ -6,7 +6,7 @@
 
 // src/cli.ts
 import { readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { resolve as resolve2 } from "node:path";
+import { join as join10, resolve as resolve2 } from "node:path";
 
 // src/lib/botlist.ts
 var BOT_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]$/;
@@ -2045,6 +2045,16 @@ function projectAccessFromScopes(scopes) {
   return "none";
 }
 var PROJECT_SCOPE_FIX = "Run `gh auth refresh -s project` yourself: it opens a browser or device flow, and cutwater never widens a token.";
+function requireProjectAccess(access, need) {
+  if (access === "write" || access === "unknown") return;
+  if (access === "read" && need === "read") return;
+  throw new CutwaterError(
+    "SCOPE",
+    access === "read" ? "The token has only read:project, so Project writes are refused." : "The token has no Projects scope.",
+    { problem: "SCOPE_PROJECT" },
+    PROJECT_SCOPE_FIX
+  );
+}
 async function preflight(ctx, explicitRepo, options = {}) {
   const problems = [];
   const gitState = await gitInfo(ctx);
@@ -4760,6 +4770,243 @@ async function liveDiff(ctx, desired, recorded, opts) {
   const observed = await observeProject(ctx, desired.owner, number, repo);
   return { observed, entries: diffProject(desired, observed, recorded, true) };
 }
+var PROJECT_FOLLOW_UPS = [
+  "Turn on the built-in workflows “Item closed” and “Pull request merged” (Project → ⋯ → Workflows), so finished work moves to Done. The API cannot do this.",
+  "Optional: add a Board view grouped by Status, and turn on “Auto-add to project” if every new issue belongs on the board."
+];
+async function ensureProject(ctx, plan, recorded, approved) {
+  const result = {
+    status: "applied",
+    results: [],
+    project: null,
+    pendingConfirmation: [],
+    error: null,
+    manifestProject: null,
+    followUps: []
+  };
+  const { desired } = plan;
+  const owner = desired.owner;
+  ctx.repo = desired.repo;
+  const note = (id, outcome2, detail) => result.results.push({ id, result: outcome2, ...detail === void 0 ? {} : { detail } });
+  const stop = (status2) => {
+    for (const entry of plan.entries)
+      if (!result.results.some((item) => item.id === entry.id)) note(entry.id, "not-run");
+    result.status = status2;
+    return result;
+  };
+  if (plan.entries.some((entry) => entry.action === "conflict")) {
+    for (const entry of plan.entries)
+      if (entry.action === "conflict") note(entry.id, "conflict", entry.reason);
+    return stop("conflict");
+  }
+  const gated = plan.entries.filter((entry) => entry.gated).map((entry) => entry.id);
+  if (approved === null && gated.length > 0 && !ctx.dryRun) {
+    result.pendingConfirmation = gated;
+    result.status = "needs-confirmation";
+    return result;
+  }
+  const allowed = (entry) => !entry.gated || ctx.dryRun || (approved?.has(entry.id) ?? false);
+  const byAction = (action) => plan.entries.find((e) => e.action === action);
+  for (const entry of plan.entries)
+    if (["create", "adopt", "link"].includes(entry.action) && !allowed(entry))
+      note(entry.id, "declined");
+  if (result.results.length > 0) return stop("declined");
+  let current = null;
+  try {
+    let live = await liveDiff(ctx, desired, recorded, { repoExists: true });
+    const changed = drift(plan, live.entries);
+    if (changed !== null) {
+      note(changed.id, "conflict", `${changed.reason} (changed since the plan was made)`);
+      return stop("conflict");
+    }
+    let number = live.observed?.number ?? null;
+    const create = byAction("create");
+    if (create) {
+      current = create.id;
+      number = live.observed === null ? await createBoard(ctx, owner, desired.title) : number;
+      note(create.id, ctx.dryRun ? "planned" : "done");
+      if (ctx.dryRun) {
+        for (const entry of plan.entries) if (entry !== create) note(entry.id, "planned");
+        result.status = "dry-run";
+        return result;
+      }
+    }
+    if (number === null)
+      throw new CutwaterError("REMOTE", "The Project was not found after it was created");
+    const adopt = byAction("adopt");
+    if (adopt) note(adopt.id, ctx.dryRun ? "planned" : "done");
+    const look = async () => {
+      const observed2 = await observeProject(ctx, owner, number, desired.repo);
+      if (observed2 === null)
+        throw new CutwaterError("CONFLICT", `Project #${number} disappeared during the run`);
+      result.project = { number, url: observed2.url, linked: observed2.linked };
+      return observed2;
+    };
+    let observed = await look();
+    const link = byAction("link");
+    if (link) {
+      current = link.id;
+      if (observed.linked) note(link.id, "already-current");
+      else {
+        await gh(ctx, [
+          "project",
+          "link",
+          String(number),
+          "--owner",
+          owner,
+          "--repo",
+          desired.repo
+        ]);
+        note(link.id, ctx.dryRun ? "planned" : "done");
+      }
+    }
+    for (const entry of plan.entries) {
+      if (entry.action !== "field-create" && entry.action !== "field-options") continue;
+      if (!allowed(entry)) {
+        note(entry.id, "declined");
+        continue;
+      }
+      current = entry.id;
+      const spec = FIELD_SPECS[entry.field];
+      observed = await look();
+      const field = matchField(spec, observed, recorded);
+      if (field !== null && field.dataType !== spec.dataType) {
+        note(entry.id, "conflict", `"${field.name}" now has type ${field.dataType}`);
+        return stop("conflict");
+      }
+      if (entry.action === "field-create") {
+        if (field !== null) {
+          note(entry.id, "already-current", "someone added the field meanwhile");
+          continue;
+        }
+        await createField(ctx, owner, number, spec, async () => {
+          const again = await observeProject(ctx, owner, number, null);
+          return again !== null && matchField(spec, again, recorded) !== null;
+        });
+      } else {
+        if (field === null) {
+          note(entry.id, "conflict", `the ${spec.name} field is gone`);
+          return stop("conflict");
+        }
+        const present = new Set(field.options.map((option) => option.name.toLowerCase()));
+        const add = (entry.addOptions ?? []).filter((name) => !present.has(name.toLowerCase()));
+        if (add.length === 0) {
+          note(entry.id, "already-current");
+          continue;
+        }
+        await addOptions(ctx, field, spec, add, async () => {
+          const again = await observeProject(ctx, owner, number, null);
+          const names = again?.fields.find((f) => f.id === field.id)?.options ?? [];
+          return add.every((name) => names.some((option) => option.name === name));
+        });
+      }
+      note(entry.id, ctx.dryRun ? "planned" : "done");
+    }
+    if (ctx.dryRun) return stop("dry-run");
+    current = "verify";
+    observed = await look();
+    live = { observed, entries: diffProject(desired, observed, recorded) };
+    const declined = new Set(
+      result.results.filter((item) => item.result === "declined").map((item) => item.id)
+    );
+    const missing = live.entries.filter(
+      (entry) => !["skip", "adopt"].includes(entry.action) && !declined.has(entry.id)
+    );
+    if (missing.length > 0)
+      throw new CutwaterError(
+        "CONFLICT",
+        `Not verified on the board: ${missing.map((entry) => entry.reason).join("; ")}`
+      );
+    result.manifestProject = manifestProjectOf(desired, observed, recorded, adopt !== void 0);
+    result.followUps = PROJECT_FOLLOW_UPS;
+    if (result.results.every((item) => item.result === "already-current"))
+      result.status = "no-changes";
+    return stop(result.status);
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    result.error = error;
+    if (current !== null && plan.entries.some((entry) => entry.id === current))
+      note(current, "failed", error.message);
+    return stop("failed");
+  }
+}
+function drift(plan, live) {
+  return live.find(
+    (entry) => entry.action !== "skip" && !plan.entries.some(
+      (known) => known.id === entry.id && (entry.addOptions ?? []).every((name) => known.addOptions?.includes(name))
+    )
+  ) ?? null;
+}
+async function createBoard(ctx, owner, title) {
+  const args = ["project", "create", "--owner", owner, `--title=${title}`, "--format", "json"];
+  const made = await gh(ctx, args, {
+    reconcile: async () => {
+      const [number] = await projectsTitled(ctx, owner, title);
+      return number === void 0 ? null : { code: 0, stdout: JSON.stringify({ number }), stderr: "" };
+    }
+  });
+  return ctx.dryRun ? null : JSON.parse(made.stdout).number;
+}
+async function createField(ctx, owner, number, spec, exists) {
+  const args = ["project", "field-create", String(number), "--owner", owner];
+  args.push("--name", spec.name, "--data-type", spec.dataType, "--format", "json");
+  if (spec.options.length > 0)
+    args.push("--single-select-options", spec.options.map(([, name]) => name).join(","));
+  await gh(ctx, args, { reconcile: async () => await exists() ? LANDED : null });
+}
+var LANDED = { code: 0, stdout: "", stderr: "" };
+async function addOptions(ctx, field, spec, names, exists) {
+  const options = field.options.map((option) => ({
+    id: option.id,
+    name: option.name,
+    color: option.color ?? "GRAY",
+    description: option.description ?? ""
+  }));
+  const done = options.findIndex((option) => option.name?.toLowerCase() === "done");
+  const added = names.map((name) => ({
+    name,
+    color: OPTION_COLORS[name] ?? "GRAY",
+    description: ""
+  }));
+  options.splice(spec.key === "status" && done !== -1 ? done : options.length, 0, ...added);
+  await graphql(
+    ctx,
+    "updateFieldOptions",
+    { fieldId: field.id, options },
+    { reconcile: async () => await exists() ? LANDED : null }
+  );
+}
+var OPTION_COLORS = {
+  Todo: "GREEN",
+  "In Progress": "YELLOW",
+  "In Review": "BLUE",
+  Blocked: "RED",
+  Done: "PURPLE"
+};
+function manifestProjectOf(desired, observed, recorded, adoptedNow) {
+  const fieldOf = (key) => {
+    const spec = desired.fields.find((field2) => field2.key === key);
+    const field = spec ? matchField(spec, observed, recorded) : null;
+    if (!spec || field === null) return null;
+    const options = matchOptions(spec, field, recorded);
+    return Object.keys(options).length === 0 ? null : { id: field.id, options };
+  };
+  const status2 = fieldOf("status");
+  if (status2 === null)
+    throw new CutwaterError(
+      "CONFLICT",
+      "The board has no usable Status field, so cutwater cannot map labels to it",
+      void 0,
+      "Run `plan` again and approve the Status entries."
+    );
+  const priority = fieldOf("priority");
+  const { owner, ownerType, number, id, title, url, linked } = observed;
+  return {
+    ...{ owner, ownerType, number, id, title, url, linked },
+    adopted: recorded?.id === id ? recorded.adopted : adoptedNow,
+    fields: { status: status2, ...priority === null ? {} : { priority } }
+  };
+}
 
 // src/cli.ts
 var BOOLEANS = /* @__PURE__ */ new Set([
@@ -4786,6 +5033,8 @@ Setup (Phase 0)
   plan --answers FILE [--out FILE]  render templates and compare with disk (read-only)
   apply --plan FILE [--yes ID,ID | --yes-file FILE | --yes none] [--dry-run]
                                     apply a plan; gated entries need explicit ids
+  project ensure --plan FILE [--yes ID,ID] [--dry-run]
+                                    create or adopt the planned Project; gated
   labels sync [--emoji] [--dry-run] create or update the standard labels
   ruleset status | ruleset ensure [--yes ruleset] [--dry-run]
   manifest validate | manifest write --answers FILE [--dry-run]
@@ -4929,6 +5178,7 @@ async function requireAuth(env) {
   const auth = await authInfo(env.ctx);
   if (!auth.installed) throw new CutwaterError("AUTH", "GitHub CLI (gh) is not installed");
   if (!auth.authenticated) throw new CutwaterError("AUTH", "gh is not authenticated");
+  return auth;
 }
 async function cmdAudit(env) {
   const offline = boolFlag(env.args, "offline");
@@ -5121,6 +5371,84 @@ async function cmdRuleset(env, sub) {
 $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome2.id ? ` (#${outcome2.id})` : ""}`
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+async function cmdProject(env, sub) {
+  if (sub !== "ensure")
+    throw new CutwaterError("USAGE", "Usage: project ensure --plan FILE [--yes IDS] [--dry-run]");
+  const plan = validatePlan(readJsonFile(requireFlag(env.args, "plan")));
+  const { manifest } = readManifest(env.root);
+  if (manifest === null)
+    throw new CutwaterError(
+      "USAGE",
+      "There is no valid manifest to record the board in.",
+      void 0,
+      "Run `apply` first; `project ensure` comes after it."
+    );
+  if (manifest.repo.toLowerCase() !== plan.repo.toLowerCase())
+    throw new CutwaterError(
+      "FORBIDDEN",
+      `plan targets ${plan.repo} but the manifest names ${manifest.repo}`
+    );
+  if (!plan.project)
+    throw new CutwaterError("USAGE", "The plan has no board: Projects are off in the answers.");
+  if (plan.project.blocked)
+    throw new CutwaterError(
+      plan.project.blocked.code === "SCOPE_PROJECT" ? "SCOPE" : "CONFLICT",
+      `The board could not be planned: ${plan.project.blocked.message}`,
+      void 0,
+      `${plan.project.blocked.remediation} Then run \`plan\` again.`
+    );
+  const { desired } = plan.project;
+  if (desired.repo !== plan.repo || desired.owner !== plan.answers.project?.owner)
+    throw new CutwaterError("VALIDATION", "the plan's board does not match its answers");
+  const auth = await requireAuth(env);
+  requireProjectAccess(projectAccessFromScopes(auth.scopes), "write");
+  const result = await ensureProject(
+    env.ctx,
+    plan.project,
+    manifest.project ?? null,
+    approvals(env.args)
+  );
+  let written = "not-written";
+  if (result.manifestProject !== null) {
+    const next = buildManifest({
+      previous: manifest,
+      answers: plan.answers,
+      skillVersion: VERSION,
+      files: manifest.applied.files,
+      labels: manifest.applied.labels,
+      project: result.manifestProject,
+      now: now()
+    });
+    written = next.changed ? "written" : "unchanged";
+    if (next.changed)
+      writeTextAtomic(join10(env.root, MANIFEST_PATH), serializeManifest(next.manifest));
+  }
+  const error = result.error?.toJSON() ?? null;
+  print(env.out, { ...result, error, manifest: written }, () => humanProject(result, written));
+  if (result.error !== null) return exitCodeFor(result.error.code);
+  if (result.status === "needs-confirmation") return EXIT.NEEDS_CONFIRMATION;
+  return result.status === "conflict" ? EXIT.CONFLICT : EXIT.OK;
+}
+function humanProject(result, manifest) {
+  if (result.status === "needs-confirmation")
+    return `🔒 Needs confirmation for: ${result.pendingConfirmation.join(", ")}
+Show the user the Projects section of the plan, then re-run with --yes <ids>.`;
+  const icon = { failed: "❌", conflict: "❌", declined: "ℹ️ " }[result.status] ?? "✅";
+  const lines = [`${icon} Project ${result.status}; manifest ${manifest}`];
+  for (const item of result.results)
+    lines.push(`  ${item.result.padEnd(15)} ${item.id}${item.detail ? ` — ${item.detail}` : ""}`);
+  if (result.project) lines.push(`📋 Project #${result.project.number}: ${result.project.url}`);
+  if (result.error) {
+    lines.push(`❌ ${result.error.message}`, `   ${result.error.remediation}`);
+    if (result.project)
+      lines.push("   The board above exists. Run `plan` again: it finds the board by its title.");
+  }
+  if (result.status === "conflict")
+    lines.push("Run `plan` again and show the user the new entries.");
+  if (result.followUps.length > 0)
+    lines.push("", "By hand on GitHub:", ...result.followUps.map((step) => `  [ ] ${step}`));
+  return lines.join("\n");
 }
 async function cmdManifest(env, sub) {
   if (sub === "validate") {
@@ -5453,6 +5781,8 @@ async function run2(argv) {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "project":
+      return cmdProject(env, sub);
     case "manifest":
       return cmdManifest(env, sub);
     case "lint-commit":
