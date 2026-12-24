@@ -62,6 +62,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/commitlint.ts`, `lib/branch.ts` | Conventional Commit linting; branch names |
 | `lib/body.ts`, `lib/secrets.ts` | Issue and PR bodies; the secret scanner |
 | `lib/read.ts` | The only reader of GitHub text: author-trust gating, invisible-character stripping, injection signals, fencing, CI-log tails, merged PR titles and the title cleaner used by `cw status` |
+| `lib/trust.ts`, `lib/botlist.ts` | Which bots `cw read` trusts, from the manifest and the user-level config; login validation |
 | `lib/github.ts` | Reactions, status, wiki check |
 | `cli.ts` | Subcommands, `--json` and human output, exit codes |
 

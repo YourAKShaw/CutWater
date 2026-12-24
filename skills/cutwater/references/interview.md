@@ -36,6 +36,7 @@
 | Projects | Set up a GitHub Project board? On: title, owner, create new or adopt `#N`, fields (`status`, `priority`, optional `size`, `target-date`), seed the backlog | **off**. Title `<name> Development`, owner = repository owner, fields Status and Priority, no seeding. A board already linked to the repository is proposed for adoption | `project.enabled`, `project.mode`, `project.number`, `project.title`, `project.owner`, `project.fields`, `project.seed` |
 | | CodeRabbit config (`.coderabbit.yaml`)? Works only if the CodeRabbit app is installed. off / quiet / chill / assertive | **off**: third-party app, so never assumed. Suggest `assertive` for solo maintainers | `coderabbit` |
 | Labels | Emoji in label names? | no: plain names are easier to type in `--label` | `emojiLabels` |
+| Trust | Do you run your own GitHub App bot? Its exact login, so `cw read` shows its text | none; ask only when the user mentions a bot | `trustedBots` (for example `["my-app[bot]"]`) |
 | Commit mode | Brand-new empty repository: commit setup directly to the default branch? | yes if empty, otherwise a setup branch and PR | `commitMode` (`direct` or `pr`) |
 
 ## Detection heuristics
