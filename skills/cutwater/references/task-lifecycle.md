@@ -63,6 +63,20 @@ Every `gh` command passes `--repo <owner/name>` from preflight. Write bodies to 
 
    Title format: `<gitmoji> <type>(<scope>)[!]: <summary>`, at most 72 characters, for example `✨ feat(auth): …`, `🐛 fix(api): …`. In a tracker-linked repository, `<gitmoji> [<ticket>] <type>(<scope>): <summary>` with exactly one verbatim key. `cw issue create` refuses a title that breaks it; `cw lint-title --title "<title>"` checks one on its own. Full rules: the target repository's CONTRIBUTING, or [CutWater's issue title convention](https://github.com/YourAKShaw/CutWater/blob/main/.github/CONTRIBUTING.md).
 7. **React:** `cw react --issue <n> --content eyes` (best-effort; a failure never blocks the task).
+8. **Board:** `cw project sync --issue <n>` puts the issue on the board. Do the same for a new issue made by a scope split. Skip it when Projects are off.
+
+   | On GitHub (labels are the truth) | Board Status |
+   | :--- | :--- |
+   | Open, no `status:` label | Todo |
+   | `status: in-progress` | In Progress |
+   | `status: blocked` | Blocked |
+   | `status: needs-review` | In Review |
+   | Closed or merged | Done |
+
+   `priority: pN` sets Priority `PN`; without a priority label the field stays as it is. If several status labels are present, blocked wins, then needs-review, then in-progress.
+
+   - Pass `--label-changed` only right after you changed a status or priority label. Without it, a card that someone moved by hand is reported as drift and left alone: tell the user and let them choose.
+   - The sync never blocks. A `⚠️ Project sync skipped` line names the fix; report it once and continue.
 
 ## Phase 2: branch
 
@@ -118,7 +132,7 @@ Read `interruptions.md` before acting on any change of scope.
 
    The title is a Conventional Commit header, because it becomes the squash commit. Always open it as a draft: every ready PR, and every push to one, triggers the auto-review bots. Never use `gh pr create --dry-run`, because it may still push.
 4. **Labels:** swap `status: in-progress` for `status: needs-review` on the issue: `gh issue edit 42 --repo <owner/name> --remove-label "status: in-progress" --add-label "status: needs-review"`.
-5. **React:** `cw react --issue 42 --content rocket`.
+5. **React and board:** `cw react --issue 42 --content rocket`, then `cw project sync --pr 57 --label-changed`. It moves the card of each issue the PR closes, after you swapped its label. If the PR targets another base than the default branch, GitHub links no issue to it: use `--issue 42`.
 6. **Mark ready:** only when the planned work is done **and** every check on the head commit has passed (`gh pr checks 57 --repo <owner/name>`): `gh pr ready 57 --repo <owner/name>`. A pending or failing check means it stays a draft. In a repository without CI, mark it ready as soon as the work is done.
 7. **Report:** the PR URL, a one-line summary, what was not verified, and "Ready for your review — I will not merge."
 

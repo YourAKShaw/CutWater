@@ -54,6 +54,7 @@ Run the bundled helper; never read its source. `scripts/` is inside this skill's
 | `cw issue create --type <t> --priority p0…p3 --title … --body-file …` | The only way to create an issue: refuses a missing type, priority or ambiguous milestone |
 | `cw issue recover` | After an interruption: which issue creations landed (read-only). Never re-create an `unknown` one |
 | `cw read issue <n>` / `cw read pr <n>` / `cw read run <id>` / `cw read merged` | The only way to read GitHub text: fenced, injection-scanned; non-collaborator text withheld until the user says yes (`--include-untrusted`) |
+| `cw project sync --issue <n>` / `--pr <n>` `[--label-changed]` | Put the task on the board and set Status and Priority from its labels. Best-effort; never blocks |
 | `cw react --issue <n> --content eyes\|rocket` | Best-effort reaction |
 | `cw status` | Your open issues, PRs with check state, and branches without a PR; open issues missing metadata; titles cleaned and scanned |
 | `cw wiki-check` | Detect whether the wiki can be cloned |
@@ -99,11 +100,11 @@ Always run this first, unless the user explicitly says to skip setup. Run `cw au
 Copy this checklist into your working notes for each task. Full rules and body schemas: [task-lifecycle.md](references/task-lifecycle.md).
 
 ```text
-[ ] 1. Issue: classify type and priority → fill body skeleton → cw body issue → cw issue create → cw react eyes
+[ ] 1. Issue: classify type and priority → fill body skeleton → cw body issue → cw issue create → cw react eyes → cw project sync --issue N
 [ ] 2. Branch: fetch, switch to default, pull --ff-only → cw branch-name → git switch -c
 [ ] 3. Work: small commits; cw lint-commit --issue N before each; reference #N
 [ ] 4. Scope change? Classify it (below) and record it on the issue before continuing
-[ ] 5. PR: push -u → cw body pr → gh pr create --draft → cw react rocket → CI green (or no CI): gh pr ready
+[ ] 5. PR: push -u → cw body pr → gh pr create --draft → swap status label → cw react rocket → cw project sync --pr N --label-changed → CI green (or no CI): gh pr ready
 [ ] 6. Report the PR URL and say: "Ready for your review — I will not merge."
 ```
 
@@ -146,7 +147,7 @@ Merging is not a gate: it is **forbidden**.
 - **CodeRabbit (when chosen):** after scaffolding, give the user the checklist in [coderabbit.md](references/coderabbit.md): app install, a seat for a bot author, re-review commands, stale change requests.
 - **Wiki (on request):** [wiki.md](references/wiki.md). A new wiki cannot be cloned until its first page exists, so `cw wiki-check` hands off to the user.
 - **Status:** `cw status` (read-only).
-- **CI triage, post-merge cleanup, releases, Projects:** [extensions.md](references/extensions.md).
+- **CI triage, post-merge cleanup, releases:** [extensions.md](references/extensions.md).
 
 ## Output style
 

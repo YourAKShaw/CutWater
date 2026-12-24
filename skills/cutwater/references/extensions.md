@@ -1,4 +1,4 @@
-# Extensions: status, CI triage, cleanup, releases, Projects
+# Extensions: status, CI triage, cleanup, releases
 
 | Extension | Plan verdict | Support today | Gate |
 | :--- | :--- | :--- | :--- |
@@ -7,7 +7,7 @@
 | CI-failure triage | v1.1 | Guidance below; read-only diagnosis | — |
 | Post-merge cleanup | v1.1 | Guidance below | Remote deletion is gated |
 | Milestones and releases | v1.2 | Guidance below | Gated |
-| Projects board sync | v1.2, opt-in | Guidance below | Needs the `project` scope |
+| Projects board sync | v0.2, opt-in | `cw project ensure` and `cw project sync` (`task-lifecycle.md`) | Setup is gated; needs the `project` scope |
 
 Items marked v1.1 and v1.2 have no helper subcommands yet. Follow the guidance by hand, with the same gates.
 
@@ -39,11 +39,3 @@ After the user says a PR was merged:
 2. Propose the next version from Conventional Commits: any `!` or `BREAKING CHANGE` means major (minor while pre-1.0), any `feat` means minor, otherwise patch. Show the notes grouped by type.
 3. **Gate:** creating a tag or release needs a yes. Then: `gh release create vX.Y.Z --repo O/R --generate-notes`, or `--notes-file <tmp>/notes.md` for notes built from commits.
 4. If the repository has the scaffolded `release.yml`, suggest pushing the tag instead (`git tag -a vX.Y.Z -m "Release X.Y.Z"`, then `git push origin vX.Y.Z`), which is also gated. The workflow then creates the release.
-
-## Projects board (opt-in)
-
-Projects need `gh auth refresh -s project`, which widens the token. Set the board up only when the user chose it in the interview:
-
-- `gh project list --owner <owner>` to find the board number.
-- `gh project item-add <number> --owner <owner> --url <issue-url>` after creating each issue.
-- Status changes on the board are best-effort, like reactions: a failure is reported and never blocks the task.
