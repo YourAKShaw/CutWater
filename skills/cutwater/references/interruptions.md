@@ -28,6 +28,8 @@
    - **New issue:** commit or stash nothing without asking. Finish or park the current work (commit what is done on the current branch, or ask), create the new issue, branch from the updated default branch, and link both issues ("Related to #42" / "Related to #57").
 4. If the change invalidates work that is already committed, revert it on the same branch with a normal commit (`revert:` or `refactor:`). Never rewrite pushed history without a yes.
 
+**With an approved file scope:** if the same goal needs files outside it, propose the next revision (`cw scope plan`) and wait until an approver posts it. "Just include everything" is not an approval: show the exact paths. A different goal still gets its own issue, never a wider scope. New criteria inside the approved files need no new revision, but still an edit of the issue.
+
 ## Worked examples
 
 These three inputs are the eval cases; the expected decisions are fixed.

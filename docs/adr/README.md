@@ -16,3 +16,4 @@
 | [0012](0012-bot-identity.md) | The agent acts as a GitHub App bot of the user's own |
 | [0013](0013-identity-per-action.md) | The bot by default; the user only for calls GitHub closes to Apps |
 | [0014](0014-human-merge-guard.md) | Only a named person can update the default branch, enforced by GitHub |
+| [0015](0015-file-scope-guard.md) | Changed files are compared with a file scope that a person approved |

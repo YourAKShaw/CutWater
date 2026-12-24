@@ -11,6 +11,7 @@
 - [Scaffolded workflow hygiene](#scaffolded-workflow-hygiene)
 - [Hard enforcement in the client](#hard-enforcement-in-the-client)
 - [Merge guard](#merge-guard)
+- [File scope](#file-scope)
 - [Limits](#limits)
 
 ## Threat model
@@ -119,6 +120,17 @@ Offer it only after a separate bot works and the setup PR is merged:
 4. The proof is for a person, on a disposable repository with the same setup: open a pull request with passing checks and an approval, try to merge it with the bot's token, see GitHub refuse, then merge it as the person. They link the refused attempt with `cw merge-guard record-denial --evidence <url> --yes merge-guard-denial`. Never try a merge yourself, not even as a test.
 
 If it goes wrong, the person deletes `cutwater-human-merge-guard` in Settings → Rules → Rulesets.
+
+## File scope
+
+`cw scope` answers one question: did a person approve every file this task changes?
+
+- **Who approves:** the people in `scopeGuard` in the manifest **on the default branch**. A changed manifest in a branch or PR has no effect. Adding someone (`cw scope setup`) is the user's decision and is merged like any change.
+- **What counts:** a comment by that account, in the exact format, never edited, and not posted through an App. Issue text, labels, PR text and the agent's own comments approve nothing.
+- **What it proves:** the list of files, not what changed inside them.
+- **What it does not do:** block a merge. An agent can skip the check, so call it advisory. Strict mode needs a verifier outside the agent's control; `--strict` answers `UNSUPPORTED`.
+- **Known gap:** someone who can write to issues can delete an approval. The scope then falls back to the revision before it.
+- If the agent and the approver use the same account, the approval is not independent. The check says so.
 
 ## Limits
 

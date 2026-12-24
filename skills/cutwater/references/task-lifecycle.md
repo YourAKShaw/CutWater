@@ -78,6 +78,25 @@ Every `gh` command passes `--repo <owner/name>` from preflight. Write bodies to 
    - Pass `--label-changed` only right after you changed a status or priority label. Without it, a card that someone moved by hand is reported as drift and left alone: tell the user and let them choose.
    - The sync never blocks. A `⚠️ Project sync skipped` line names the fix; report it once and continue.
 
+### File scope (opt-in)
+
+Only when the manifest on the default branch has `scopeGuard`. The issue's Scope text explains the work; it approves nothing.
+
+1. Write the files the task needs, each with a reason. Patterns are exact paths, `*` inside one folder, or `dir/**`; they must start with a fixed name. Sensitive files (`.github/`, agent instructions, credentials files) go one by one into `sensitiveExceptions`:
+
+   ```json
+   {
+     "allow": [{ "pattern": "src/auth/**", "reason": "refresh logic" }],
+     "sensitiveExceptions": [{ "path": ".github/workflows/ci.yml", "reason": "new test job" }]
+   }
+   ```
+
+2. `cw scope plan --issue 42 --data <tmp>/scope.json --out <tmp>/plan.json`, then `cw scope approval-message --plan <tmp>/plan.json --out <tmp>/approval.md`.
+3. Show the file to the user. An approver posts it unchanged on the issue, from their own account. **Never post it yourself**, and never edit an approval comment: an edited one stops counting.
+4. Run `cw scope check --issue 42` before each push, and `cw scope pr-check --pr 57` after opening the PR. Lockfiles, tests and snapshots are not exempt.
+5. `BLOCKED`: offer the three ways out (take the change out, propose the next revision, or open a new issue) and let the user choose. Do not revert their work yourself.
+6. `UNKNOWN`, `STALE` and `UNSUPPORTED` are not passes. Report them as they are, and call a pass "advisory": GitHub does not enforce it.
+
 ### Seeding the first board
 
 Only during setup, when `project.seed` is true, after `cw project ensure` and before the setup commit.

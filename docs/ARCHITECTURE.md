@@ -69,6 +69,10 @@ References never link to each other, because agents sometimes preview files part
 | `lib/bot.ts` | The user's GitHub App: guide, live check and one-repository tokens; the only direct network calls ([ADR 0012](adr/0012-bot-identity.md)) |
 | `lib/identity.ts` | Which account runs each gh call: the table, the fallback line and the permission fix ([ADR 0013](adr/0013-identity-per-action.md)) |
 | `lib/mergeguard.ts` | The human-only merge guard: plan, apply, and a status judged as the agent ([ADR 0014](adr/0014-human-merge-guard.md)) |
+| `lib/pathrules.ts` | The path grammar and the list of sensitive files |
+| `lib/changedpaths.ts` | Every path that differs from the base, read-only |
+| `lib/scopepolicy.ts` | The file scope of an issue and the comments that approve it |
+| `lib/scopecheck.ts` | The verdict for local changes and for a pull request ([ADR 0015](adr/0015-file-scope-guard.md)) |
 | `lib/seed.ts` | The approved first batch of issues: checked together, created with stable keys |
 | `lib/board.ts` | The board section of `cw status`: counts, your cards, drift from labels |
 | `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |
