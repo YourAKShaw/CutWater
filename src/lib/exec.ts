@@ -245,6 +245,8 @@ const GIT_ALLOWED = new Set([
   "diff",
   "ls-files",
   "merge-base",
+  "ls-tree",
+  "cat-file",
 ]);
 /** Repository-relative API paths cutwater may write to. */
 const API_WRITE_PATHS = [
@@ -329,6 +331,9 @@ export function assertAllowed(
     }
     if (sub === "remote" && !["get-url", "-v"].includes(args[1] ?? "-v")) {
       throw forbidden("cutwater only reads git remotes");
+    }
+    if (sub === "cat-file" && args[1] !== "blob") {
+      throw forbidden("cutwater reads only file contents with git cat-file");
     }
     // Repository config can name external programs for diffs, so they are always switched off.
     if (

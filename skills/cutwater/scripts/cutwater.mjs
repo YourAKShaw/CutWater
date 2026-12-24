@@ -5,8 +5,8 @@
 // https://github.com/YourAKShaw/CutWater. Do not edit by hand.
 
 // src/cli.ts
-import { readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join11, resolve as resolve2 } from "node:path";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
+import { join as join12, resolve as resolve3 } from "node:path";
 
 // src/lib/botlist.ts
 var BOT_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]$/;
@@ -344,23 +344,23 @@ function tomlString(toml, key) {
   return match?.[1] ?? null;
 }
 function detect(root) {
-  const evidence = [];
+  const evidence2 = [];
   let stack = "generic";
   let name = basename(root);
   let description = "";
   const pkg = readJson(join2(root, "package.json"));
   if (pkg) {
-    evidence.push("package.json");
+    evidence2.push("package.json");
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
     const ts = isFile(join2(root, "tsconfig.json")) || "typescript" in deps;
-    if (isFile(join2(root, "tsconfig.json"))) evidence.push("tsconfig.json");
+    if (isFile(join2(root, "tsconfig.json"))) evidence2.push("tsconfig.json");
     stack = ts ? "node-ts" : "node";
     if (typeof pkg.name === "string" && pkg.name !== "") name = pkg.name.replace(/^@[^/]+\//, "");
     if (typeof pkg.description === "string") description = pkg.description;
   } else if (isFile(join2(root, "pyproject.toml")) || isFile(join2(root, "requirements.txt")) || isFile(join2(root, "setup.py"))) {
     stack = "python";
     for (const file of ["pyproject.toml", "requirements.txt", "setup.py"]) {
-      if (isFile(join2(root, file))) evidence.push(file);
+      if (isFile(join2(root, file))) evidence2.push(file);
     }
     const toml = readText(join2(root, "pyproject.toml"));
     if (toml) {
@@ -369,11 +369,11 @@ function detect(root) {
     }
   } else if (isFile(join2(root, "go.mod"))) {
     stack = "go";
-    evidence.push("go.mod");
+    evidence2.push("go.mod");
     const mod = /^module\s+(\S+)/m.exec(readText(join2(root, "go.mod")) ?? "");
     if (mod?.[1]) name = mod[1].split("/").pop() ?? name;
   }
-  return { stack, evidence, name, description };
+  return { stack, evidence: evidence2, name, description };
 }
 
 // src/lib/graphql.ts
@@ -483,7 +483,7 @@ var isBotToken = (token) => token?.startsWith("ghs_") === true;
 // src/lib/exec.ts
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
-var spawnRunner = (cmd, args, opts) => new Promise((resolve3) => {
+var spawnRunner = (cmd, args, opts) => new Promise((resolve4) => {
   let child;
   try {
     child = spawn(cmd, args, {
@@ -500,7 +500,7 @@ var spawnRunner = (cmd, args, opts) => new Promise((resolve3) => {
       }
     });
   } catch (error) {
-    resolve3({ code: 127, stdout: "", stderr: String(error) });
+    resolve4({ code: 127, stdout: "", stderr: String(error) });
     return;
   }
   const out = [];
@@ -508,10 +508,10 @@ var spawnRunner = (cmd, args, opts) => new Promise((resolve3) => {
   child.stdout.on("data", (chunk) => out.push(chunk));
   child.stderr.on("data", (chunk) => err.push(chunk));
   child.on("error", (error) => {
-    resolve3({ code: error.code === "ENOENT" ? 127 : 1, stdout: "", stderr: String(error) });
+    resolve4({ code: error.code === "ENOENT" ? 127 : 1, stdout: "", stderr: String(error) });
   });
   child.on("close", (code) => {
-    resolve3({
+    resolve4({
       code: code ?? 1,
       stdout: Buffer.concat(out).toString("utf8"),
       stderr: Buffer.concat(err).toString("utf8")
@@ -636,7 +636,9 @@ var GIT_ALLOWED = /* @__PURE__ */ new Set([
   "check-attr",
   "diff",
   "ls-files",
-  "merge-base"
+  "merge-base",
+  "ls-tree",
+  "cat-file"
 ]);
 var API_WRITE_PATHS = [
   /^repos\/[^/]+\/[^/]+\/labels$/,
@@ -690,6 +692,9 @@ function assertAllowed(cmd, args, pinnedRepo, scope = {}) {
     }
     if (sub === "remote" && !["get-url", "-v"].includes(args[1] ?? "-v")) {
       throw forbidden("cutwater only reads git remotes");
+    }
+    if (sub === "cat-file" && args[1] !== "blob") {
+      throw forbidden("cutwater reads only file contents with git cat-file");
     }
     if (sub === "diff" && (!["--raw", "--no-ext-diff", "--no-textconv"].every((flag) => args.includes(flag)) || args.some((arg) => arg.startsWith("--output")))) {
       throw forbidden("cutwater reads only raw diffs, without external diff programs");
@@ -830,7 +835,7 @@ function assertProjectCall(args, pinnedRepo, scope) {
     }
   }
 }
-function assertPinnedApiPath(path, pinnedRepo, read) {
+function assertPinnedApiPath(path, pinnedRepo, read2) {
   const match = /^repos\/([^/]+)\/([^/]+)/.exec(path);
   if (!match) throw forbidden(`gh api ${path} is outside repository scope`);
   if (pinnedRepo === null) return;
@@ -838,7 +843,7 @@ function assertPinnedApiPath(path, pinnedRepo, read) {
   const pinned2 = pinnedRepo.toLowerCase();
   if (target === pinned2) return;
   const owner = pinned2.split("/")[0];
-  if (read && target === `${owner}/.github`) return;
+  if (read2 && target === `${owner}/.github`) return;
   throw forbidden(`refusing to touch ${target}: this run is pinned to ${pinnedRepo}`);
 }
 function singleFlagValue(args, long, short) {
@@ -879,7 +884,7 @@ function isReplaySafe(cmd, args, input) {
   }
   return false;
 }
-var sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms));
+var sleep = (ms) => new Promise((resolve4) => setTimeout(resolve4, ms));
 var AS_USER = { GH_TOKEN: "", GITHUB_TOKEN: "" };
 async function accountFor(ctx, args) {
   const { session } = ctx;
@@ -3219,13 +3224,13 @@ function diffProject(desired, observed, recorded, foundByTitle = false) {
       options: ["Todo", "In Progress", "Done"].map((name) => ({ id: name, name }))
     } : null : matchField(spec, observed, recorded);
     if (field === null) {
-      const names = spec.options.map(([, name]) => name);
+      const names2 = spec.options.map(([, name]) => name);
       add({
         id: `project-field-create:${spec.key}`,
         action: "field-create",
         gated: !covered,
         field: spec.key,
-        reason: `add the ${spec.name} field${names.length > 0 ? ` with ${names.join(", ")}` : ""}`
+        reason: `add the ${spec.name} field${names2.length > 0 ? ` with ${names2.join(", ")}` : ""}`
       });
       continue;
     }
@@ -3484,8 +3489,8 @@ async function ensureProject(ctx, plan, recorded, approved) {
         }
         await addOptions(ctx, field, spec, add, async () => {
           const again = await observeProject(ctx, owner, number, null);
-          const names = again?.fields.find((f) => f.id === field.id)?.options ?? [];
-          return add.every((name) => names.some((option) => option.name === name));
+          const names2 = again?.fields.find((f) => f.id === field.id)?.options ?? [];
+          return add.every((name) => names2.some((option) => option.name === name));
         });
       }
       note(entry.id, ctx.dryRun ? "planned" : "done");
@@ -3543,7 +3548,7 @@ async function createField(ctx, owner, number, spec, exists) {
   await gh(ctx, args, { reconcile: async () => await exists() ? LANDED : null });
 }
 var LANDED = { code: 0, stdout: "", stderr: "" };
-async function addOptions(ctx, field, spec, names, exists) {
+async function addOptions(ctx, field, spec, names2, exists) {
   const options = field.options.map((option) => ({
     id: option.id,
     name: option.name,
@@ -3551,7 +3556,7 @@ async function addOptions(ctx, field, spec, names, exists) {
     description: option.description ?? ""
   }));
   const done = options.findIndex((option) => option.name?.toLowerCase() === "done");
-  const added = names.map((name) => ({
+  const added = names2.map((name) => ({
     name,
     color: OPTION_COLORS[name] ?? "GRAY",
     description: ""
@@ -4242,8 +4247,8 @@ function renderPrBody(input) {
   lines.push("## Changes", "", ...input.changes.map((change) => `- ${change.trim()}`), "");
   lines.push("## Testing evidence", "");
   if (input.testing.length === 0) lines.push("_No commands were run; see Not verified._");
-  for (const evidence of input.testing)
-    lines.push(`- \`${evidence.command.trim()}\`: ${evidence.result.trim()}`);
+  for (const evidence2 of input.testing)
+    lines.push(`- \`${evidence2.command.trim()}\`: ${evidence2.result.trim()}`);
   lines.push("");
   if (input.screenshots && input.screenshots.length > 0) {
     lines.push("## Screenshots", "", ...input.screenshots.map((shot) => shot.trim()), "");
@@ -4885,9 +4890,9 @@ async function openMilestones(ctx, repo) {
   ]);
   return rows.map(({ number, title }) => ({ number, title }));
 }
-function findLabel(names, base) {
+function findLabel(names2, base) {
   const wanted = base.toLowerCase();
-  return names.find((name) => name.toLowerCase() === wanted) ?? names.find((name) => name.toLowerCase().endsWith(` ${wanted}`)) ?? null;
+  return names2.find((name) => name.toLowerCase() === wanted) ?? names2.find((name) => name.toLowerCase().endsWith(` ${wanted}`)) ?? null;
 }
 function pickMilestone(open, wanted, notes) {
   const list = open.map((m) => `"${m.title}"`).join(", ");
@@ -4947,16 +4952,16 @@ ${request.body}`);
       "SECRET",
       `Possible secrets in the issue: ${secrets.map((s) => s.rule).join(", ")}`
     );
-  const names = (await listLabels(ctx, repo)).map((label) => label.name);
+  const names2 = (await listLabels(ctx, repo)).map((label) => label.name);
   const wanted = [`type: ${type}`, `priority: ${priority}`];
   if (request.status !== "none") wanted.push(`status: ${request.status}`);
   if (request.area !== null) wanted.push(`area: ${request.area}`);
   if (request.kind !== null) wanted.push(`kind: ${request.kind}`);
   const labels = wanted.map((base) => {
-    const name = findLabel(names, base);
+    const name = findLabel(names2, base);
     if (name !== null) return name;
     const family = base.split(":")[0] ?? "";
-    const known = names.filter((n) => n.includes(`${family}: `));
+    const known = names2.filter((n) => n.includes(`${family}: `));
     throw invalid2(
       `The repository has no label "${base}".`,
       family === "area" || family === "kind" ? known.length > 0 ? `Use one of: ${known.join(", ")}; or ask the user before adding a label.` : `No "${family}:" labels exist; drop --${family}, or ask the user before adding one.` : "Run `labels sync` to restore the standard labels."
@@ -5310,13 +5315,13 @@ function loadIntent(dir, repo, id) {
   return text === null ? null : parseRecord(text, path);
 }
 function listIntents(dir, repo) {
-  let names;
+  let names2;
   try {
-    names = readdirSync2(dir);
+    names2 = readdirSync2(dir);
   } catch {
     return [];
   }
-  return names.filter((name) => name.endsWith(".json")).map((name) => parseRecord(readFileSync2(join9(dir, name), "utf8"), join9(dir, name))).filter((record) => sameRepo(record.repo, repo));
+  return names2.filter((name) => name.endsWith(".json")).map((name) => parseRecord(readFileSync2(join9(dir, name), "utf8"), join9(dir, name))).filter((record) => sameRepo(record.repo, repo));
 }
 function save(dir, record) {
   writeTextDurable(
@@ -5398,7 +5403,7 @@ var NEXT = {
   unknown: "Look for the issue on GitHub, then run `issue recover --intent <id>` again. Never create it again by hand or by title. If the user confirms it does not exist, `issue abandon` releases the request.",
   conflict: "Show the user the evidence and let them decide; cutwater changes nothing here."
 };
-function outcome(record, status2, evidence, issue = record.remote) {
+function outcome(record, status2, evidence2, issue = record.remote) {
   const nextAction = status2 === "unknown" ? NEXT.unknown : status2 === "conflict" ? NEXT.conflict : status2 === "not-started" || status2 === "planned" ? NEXT.start : NEXT.use;
   return {
     status: status2,
@@ -5406,7 +5411,7 @@ function outcome(record, status2, evidence, issue = record.remote) {
     intentId: record.intentId,
     phase: record.phase,
     issue,
-    evidence,
+    evidence: evidence2,
     safeToCreate: status2 === "not-started" || status2 === "planned",
     nextAction
   };
@@ -6522,8 +6527,8 @@ function issueOfBranch(ref) {
   return match ? Number(match[1]) : null;
 }
 async function checkPull(ctx, repo, pr, givenIssue) {
-  const read = () => ghJson(ctx, ["api", `repos/${repo}/pulls/${pr}`]);
-  const pull = await read();
+  const read2 = () => ghJson(ctx, ["api", `repos/${repo}/pulls/${pr}`]);
+  const pull = await read2();
   const issue = givenIssue ?? issueOfBranch(pull.head.ref);
   const target = { repo, issue, pr, enforcement: "advisory" };
   if (issue === null)
@@ -6532,7 +6537,7 @@ async function checkPull(ctx, repo, pr, givenIssue) {
   if (typeof approvers === "string") return unanswered(target, "UNSUPPORTED", approvers);
   const approvals2 = await loadApprovals(ctx, repo, issue, approvers);
   const result = judgeScope(target, await pullChanges(ctx, repo, pr, pull), approvals2);
-  const [after, again] = [await read(), await loadApprovals(ctx, repo, issue, approvers)];
+  const [after, again] = [await read2(), await loadApprovals(ctx, repo, issue, approvers)];
   const moved = after.head.sha !== pull.head.sha || after.base.sha !== pull.base.sha || again.conflict !== approvals2.conflict || again.chain.at(-1)?.digest !== approvals2.chain.at(-1)?.digest;
   return moved ? {
     ...result,
@@ -6548,6 +6553,445 @@ async function orUnknown(target, check) {
       throw error;
     return unanswered(target, "UNKNOWN", `${error.message}. ${error.remediation}`);
   }
+}
+
+// src/lib/policy.ts
+import { Buffer as Buffer2 } from "node:buffer";
+import { createHash as createHash4 } from "node:crypto";
+var POLICY_PATH = ".github/cutwater-policy.json";
+var MAX_BYTES = 64 * 1024;
+var MAX_RULES2 = 50;
+function duplicateKey(json) {
+  const stack = [];
+  const tokens = json.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\],:]/g);
+  let previous = "";
+  let pending = null;
+  for (const [token] of tokens) {
+    if (token === "{") stack.push(/* @__PURE__ */ new Set());
+    else if (token === "[") stack.push(null);
+    else if (token === "}" || token === "]") stack.pop();
+    else if (token === ":" && pending !== null) {
+      const keys = stack.at(-1);
+      if (keys) {
+        if (keys.has(pending)) return pending;
+        keys.add(pending);
+      }
+    }
+    pending = token.startsWith('"') && (previous === "{" || previous === ",") ? JSON.parse(token) : null;
+    previous = token;
+  }
+  return null;
+}
+function strictJson(bytes, name, maxBytes) {
+  const bad = (why) => new CutwaterError("VALIDATION", `${name} ${why}`);
+  if (bytes.length > maxBytes) throw bad(`is larger than ${maxBytes} bytes`);
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw bad("is not valid UTF-8");
+  }
+  if (text.startsWith("\uFEFF")) throw bad("starts with a byte order mark");
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw bad("is not valid JSON");
+  }
+  const twice = duplicateKey(text);
+  if (twice !== null) throw bad(`has the key ${JSON.stringify(twice)} twice`);
+  return value;
+}
+var isObject3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var INCLUDES = [
+  "includeDevDependencies",
+  "includeOptionalDependencies",
+  "includePeerDependencies"
+];
+function parsePolicy(bytes, repo) {
+  const value = strictJson(bytes, POLICY_PATH, MAX_BYTES);
+  const problems = [];
+  const only = (object, keys, at) => {
+    for (const key of Object.keys(object))
+      if (!keys.includes(key)) problems.push(`${at} has the unknown property "${key}"`);
+  };
+  if (!isObject3(value)) throw new CutwaterError("VALIDATION", `${POLICY_PATH} must be an object`);
+  only(value, ["$schema", "schemaVersion", "revision", "repository", "rules"], "the policy");
+  if (value.schemaVersion !== 1) problems.push("schemaVersion must be 1");
+  if (!Number.isSafeInteger(value.revision) || value.revision < 1)
+    problems.push("revision must be a positive integer");
+  if (typeof value.repository !== "string" || value.repository.toLowerCase() !== repo.toLowerCase())
+    problems.push(`repository must be ${repo}`);
+  const rules = Array.isArray(value.rules) ? value.rules : [];
+  if (rules.length === 0 || rules.length > MAX_RULES2)
+    problems.push(`rules must list 1 to ${MAX_RULES2} rules`);
+  const ids = /* @__PURE__ */ new Set();
+  for (const [index, rule] of rules.entries()) {
+    const at = `rules[${index}]`;
+    if (!isObject3(rule)) {
+      problems.push(`${at} must be an object`);
+      continue;
+    }
+    only(rule, ["id", "kind", "mode", ...INCLUDES], at);
+    if (typeof rule.id !== "string" || !/^[a-z][a-z0-9.-]{0,79}$/.test(rule.id))
+      problems.push(`${at}.id must be a lower-case name`);
+    if (ids.has(rule.id)) problems.push(`${at}.id is used twice`);
+    ids.add(rule.id);
+    if (rule.kind !== "npm-direct-dependency-names" || rule.mode !== "deny-additions")
+      problems.push(`${at} has a kind or mode this version cannot check`);
+    for (const key of INCLUDES)
+      if (typeof rule[key] !== "boolean") problems.push(`${at}.${key} must be true or false`);
+  }
+  if (problems.length > 0)
+    throw new CutwaterError("VALIDATION", `${POLICY_PATH} is invalid: ${problems.join("; ")}`);
+  return value;
+}
+async function resolvePolicy(ctx, repo, defaultBranch) {
+  const { sha: sha2 } = await ghJson(ctx, [
+    ...["api", `repos/${repo}/commits/${encodeURIComponent(defaultBranch)}`]
+  ]);
+  if (!/^[0-9a-f]{40}$/.test(sha2))
+    throw new CutwaterError("REMOTE", `GitHub named no commit for ${defaultBranch}`);
+  let file;
+  try {
+    file = await ghJson(ctx, ["api", `repos/${repo}/contents/${POLICY_PATH}?ref=${sha2}`]);
+  } catch (error) {
+    if (error instanceof CutwaterError && error.code === "NOT_FOUND") return null;
+    throw error;
+  }
+  if (file.encoding !== "base64")
+    throw new CutwaterError("VALIDATION", `${POLICY_PATH} is too large to read`);
+  const bytes = Buffer2.from(file.content, "base64");
+  return {
+    ...{ repository: repo, defaultBranch, policyPath: POLICY_PATH, policyCommitSha: sha2 },
+    policySha256: createHash4("sha256").update(bytes).digest("hex"),
+    policy: parsePolicy(bytes, repo)
+  };
+}
+var DESCRIBE = {
+  "npm-direct-dependency-names": (rule) => {
+    const sections = ["dependencies"];
+    if (rule.includeDevDependencies) sections.push("devDependencies");
+    if (rule.includeOptionalDependencies) sections.push("optionalDependencies");
+    if (rule.includePeerDependencies) sections.push("peerDependencies");
+    return `Do not add a new package name to ${sections.join(", ")} of any package.json, new workspaces included. Version changes and removals are fine. New transitive packages and aliases of an existing name are not detected.`;
+  }
+};
+function guidance(snapshot) {
+  return [
+    `Repository policy revision ${snapshot.policy.revision} (sha256 ${snapshot.policySha256.slice(0, 12)}, commit ${snapshot.policyCommitSha.slice(0, 7)})`,
+    ...snapshot.policy.rules.map((rule) => `[${rule.id}] ${DESCRIBE[rule.kind](rule)}`)
+  ];
+}
+function diffPolicies(before, after) {
+  const diff = { tightened: [], loosened: [] };
+  const old = new Map(before.rules.map((rule) => [rule.id, rule]));
+  for (const rule of after.rules) {
+    const was = old.get(rule.id);
+    old.delete(rule.id);
+    if (was === void 0) diff.tightened.push(`${rule.id}: added`);
+    else
+      for (const key of INCLUDES)
+        if (was[key] !== rule[key])
+          (rule[key] ? diff.tightened : diff.loosened).push(
+            `${rule.id}: ${key} is now ${rule[key]}`
+          );
+  }
+  for (const id of old.keys()) diff.loosened.push(`${id}: removed`);
+  return diff;
+}
+function lineageProblem(pinned2, current) {
+  const { tightened, loosened } = diffPolicies(pinned2, current);
+  if (current.revision < pinned2.revision)
+    return `revision went back from ${pinned2.revision} to ${current.revision}; an old policy must be restored under a new, higher revision`;
+  if (current.revision === pinned2.revision && tightened.length + loosened.length > 0)
+    return `the rules changed but the revision is still ${current.revision}; raise it`;
+  return null;
+}
+
+// src/lib/policycheck.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { lstatSync, readFileSync as readFileSync3 } from "node:fs";
+import { join as join11, resolve as resolve2 } from "node:path";
+
+// src/lib/dependencies.ts
+var MAX_BYTES2 = 32 * 1024 * 1024;
+var FOREIGN_LOCKS = ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
+var baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
+var folder = (path) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+var isDependencyFile = (path) => ["package.json", "package-lock.json", ...FOREIGN_LOCKS].includes(baseName(path));
+var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function sectionsOf(rule) {
+  return [
+    "dependencies",
+    ...rule.includeDevDependencies ? ["devDependencies"] : [],
+    ...rule.includeOptionalDependencies ? ["optionalDependencies"] : [],
+    ...rule.includePeerDependencies ? ["peerDependencies"] : []
+  ];
+}
+function names(manifest, sections, path) {
+  const found = /* @__PURE__ */ new Set();
+  for (const section of sections) {
+    const value = manifest[section];
+    if (value === void 0) continue;
+    if (!isObject4(value) || Object.values(value).some((spec) => typeof spec !== "string"))
+      throw new CutwaterError("VALIDATION", `${path}: ${section} must map names to versions`);
+    for (const name of Object.keys(value)) found.add(name);
+  }
+  return found;
+}
+function read(files, path) {
+  const value = strictJson(files.get(path) ?? Buffer.alloc(0), path, MAX_BYTES2);
+  if (!isObject4(value)) throw new CutwaterError("VALIDATION", `${path} must be an object`);
+  return value;
+}
+var manifests = (files) => [...files.keys()].filter((path) => baseName(path) === "package.json").sort();
+function lockProblem(head, path, wanted, sections) {
+  for (let dir = folder(path); ; dir = folder(dir)) {
+    const lockPath = dir === "" ? "package-lock.json" : `${dir}/package-lock.json`;
+    if (head.has(lockPath)) {
+      const { packages } = read(head, lockPath);
+      if (!isObject4(packages))
+        return {
+          status: "UNSUPPORTED",
+          why: `${lockPath} has the old format, without "packages"`
+        };
+      const own = folder(path);
+      const entry = packages[own === dir ? "" : own.slice(dir === "" ? 0 : dir.length + 1)];
+      if (!isObject4(entry))
+        return own === dir ? { status: "UNKNOWN", why: `${lockPath} has no root entry` } : null;
+      const locked = names(entry, sections, lockPath);
+      const same2 = locked.size === wanted.size && [...wanted].every((name) => locked.has(name));
+      return same2 ? null : { status: "UNKNOWN", why: `${lockPath} does not match ${path}` };
+    }
+    if (dir === "") return null;
+  }
+}
+function checkDependencies(rule, base, head) {
+  const answer = (status2, evidence2) => ({
+    ruleId: rule.id,
+    ...{ status: status2, evidence: evidence2 }
+  });
+  try {
+    const foreign = [...head.keys()].filter((path) => FOREIGN_LOCKS.includes(baseName(path)));
+    if (foreign.length > 0)
+      return answer("UNSUPPORTED", [`${foreign.join(", ")}: only npm lockfiles can be checked`]);
+    const sections = sectionsOf(rule);
+    const before = manifests(base);
+    const gone = before.filter((path) => !head.has(path)).map((path) => read(base, path));
+    const added = [];
+    const unsure = [];
+    for (const path of manifests(head)) {
+      const manifest = read(head, path);
+      const wanted = names(manifest, sections, path);
+      let known = /* @__PURE__ */ new Set();
+      if (base.has(path)) known = names(read(base, path), sections, path);
+      else {
+        const same2 = gone.filter(
+          (old) => typeof old.name === "string" && old.name === manifest.name
+        );
+        if (same2.length === 1 && same2[0]) known = names(same2[0], sections, path);
+      }
+      for (const name of wanted)
+        if (!known.has(name)) added.push(`${path} adds ${JSON.stringify(name)}`);
+      const problem = lockProblem(head, path, wanted, sections);
+      if (problem) unsure.push(problem);
+    }
+    if (added.length > 0) return answer("BLOCKED", added.sort());
+    const worst = unsure.find((entry) => entry.status === "UNSUPPORTED") ?? unsure[0];
+    if (worst) return answer(worst.status, [...new Set(unsure.map((entry) => entry.why))]);
+    return answer("PASS", [`${manifests(head).length} package.json files compared`]);
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    return answer("UNKNOWN", [error.message]);
+  }
+}
+
+// src/lib/policycheck.ts
+var POLICY_EXIT = {
+  NOT_CONFIGURED: EXIT.OK,
+  PASS: EXIT.OK,
+  BLOCKED: EXIT.CONFLICT,
+  STALE_POLICY: EXIT.CONFLICT,
+  UNSUPPORTED: EXIT.AUTH,
+  UNENFORCED: EXIT.AUTH,
+  UNKNOWN: EXIT.REMOTE
+};
+async function runPath(ctx, issue) {
+  const common = await git(ctx, ["rev-parse", "--git-common-dir"]);
+  return join11(resolve2(ctx.cwd, common.stdout.trim()), "cutwater", "runs", `policy-${issue}.json`);
+}
+async function readRun(ctx, repo, issue) {
+  const path = await runPath(ctx, issue);
+  const text = readText(path);
+  if (text === null) return null;
+  try {
+    const run3 = JSON.parse(text);
+    if (run3.version === 1 && run3.repository === repo && run3.issue === issue && run3.events.length > 0)
+      return run3;
+  } catch {
+  }
+  throw new CutwaterError(
+    "VALIDATION",
+    `The policy record ${path} is damaged; remove it and pin again`
+  );
+}
+var eventOf = (type, snapshot, at) => ({
+  ...{ type, at },
+  policyCommitSha: snapshot.policyCommitSha,
+  policySha256: snapshot.policySha256,
+  policy: snapshot.policy
+});
+async function recordRun(ctx, repo, issue, run3, snapshot, now2) {
+  const next = {
+    ...{ version: 1, runId: run3?.runId ?? randomUUID2(), repository: repo, issue },
+    events: [...run3?.events ?? [], eventOf(run3 ? "refreshed" : "pinned", snapshot, now2)]
+  };
+  if (ctx.dryRun) return next;
+  writeTextDurable(await runPath(ctx, issue), `${JSON.stringify(next, null, 2)}
+`);
+  return next;
+}
+function stalenessOf(run3, snapshot) {
+  const pinned2 = run3?.events.at(-1);
+  if (pinned2 === void 0 || pinned2.policySha256 === snapshot.policySha256) return null;
+  return {
+    pinned: pinned2,
+    diff: diffPolicies(pinned2.policy, snapshot.policy),
+    problem: lineageProblem(pinned2.policy, snapshot.policy)
+  };
+}
+async function localVersions(ctx, root, branch) {
+  const mergeBase = await git(ctx, ["merge-base", "HEAD", `refs/remotes/origin/${branch}`], {
+    allowFailure: true
+  });
+  if (mergeBase.code !== 0)
+    throw new CutwaterError("NOT_FOUND", `no common commit with origin/${branch}; fetch it first`);
+  const baseSha = mergeBase.stdout.trim();
+  const split = (output) => output.split("\0").filter((path) => isDependencyFile(path));
+  const [tracked, present] = await Promise.all([
+    git(ctx, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", baseSha]),
+    git(ctx, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--full-name", ":/"])
+  ]);
+  const base = /* @__PURE__ */ new Map();
+  for (const path of split(tracked.stdout))
+    base.set(
+      path,
+      Buffer.from((await git(ctx, ["cat-file", "blob", `${baseSha}:${path}`])).stdout)
+    );
+  const head = /* @__PURE__ */ new Map();
+  for (const path of split(present.stdout)) {
+    const file = join11(root, path);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (stat === void 0) continue;
+    if (!stat.isFile()) throw new CutwaterError("VALIDATION", `${path} is not a regular file`);
+    head.set(path, readFileSync3(file));
+  }
+  const headSha = (await git(ctx, ["rev-parse", "--verify", "HEAD"])).stdout.trim();
+  return { base, head, baseSha, headSha };
+}
+async function treeFiles(ctx, repo, sha2) {
+  const tree = await ghJson(ctx, ["api", `repos/${repo}/git/trees/${sha2}?recursive=1`]);
+  if (tree.truncated)
+    throw new CutwaterError("REMOTE", "the repository is too large to list its package.json files");
+  const files = /* @__PURE__ */ new Map();
+  for (const entry of tree.tree.filter((item) => isDependencyFile(item.path))) {
+    if (entry.type !== "blob" || entry.mode === "120000")
+      throw new CutwaterError("VALIDATION", `${entry.path} is not a regular file`);
+    const blob = await ghJson(ctx, [
+      ...["api", `repos/${repo}/git/blobs/${entry.sha}`]
+    ]);
+    if (blob.encoding !== "base64")
+      throw new CutwaterError("REMOTE", `${entry.path} is unreadable`);
+    files.set(entry.path, Buffer.from(blob.content, "base64"));
+  }
+  return files;
+}
+var REMEDY = {
+  NOT_CONFIGURED: "This repository has no policy, so nothing was checked.",
+  PASS: "Every rule was checked. This is advisory: GitHub does not block a merge because of it.",
+  BLOCKED: "Take the change out, or ask a maintainer to change the policy on the default branch. A policy edit in this branch does not count.",
+  STALE_POLICY: "Run `cw policy refresh --issue N` and check the work again.",
+  UNSUPPORTED: "This version cannot check that. It is not a pass.",
+  UNKNOWN: "Not everything could be read. It is not a pass.",
+  UNENFORCED: "Strict mode needs a verifier outside the agent's control and a required check; neither exists yet."
+};
+function evidence(target, status2, snapshot, extra = {}) {
+  const { policy, ...identity } = snapshot ?? { policy: null };
+  return {
+    status: status2,
+    ...target,
+    ...{ baseSha: null, headSha: null, ruleResults: [], remediation: REMEDY[status2] },
+    policy: snapshot === null ? null : identity,
+    revision: policy?.revision ?? null,
+    ...extra
+  };
+}
+function evaluate(target, snapshot, versions) {
+  const ruleResults = snapshot.policy.rules.map(
+    (rule) => checkDependencies(rule, versions.base, versions.head)
+  );
+  const order = ["BLOCKED", "UNKNOWN", "UNSUPPORTED"];
+  const status2 = order.find((s) => ruleResults.some((rule) => rule.status === s)) ?? "PASS";
+  const { baseSha, headSha } = versions;
+  return evidence(target, status2, snapshot, { ruleResults, baseSha, headSha });
+}
+async function orUnknownPolicy(target, check) {
+  try {
+    return await check();
+  } catch (error) {
+    if (!(error instanceof CutwaterError) || error.code === "USAGE" || error.code === "AUTH")
+      throw error;
+    return evidence(target, "UNKNOWN", null, {
+      remediation: `${error.message}. ${REMEDY.UNKNOWN}`
+    });
+  }
+}
+async function checkLocalPolicy(ctx, opts) {
+  const target = {
+    ...{ repository: opts.repo, issue: opts.issue, pr: null, enforcement: "local" }
+  };
+  const snapshot = await resolvePolicy(ctx, opts.repo, opts.branch);
+  const run3 = await readRun(ctx, opts.repo, opts.issue);
+  if (snapshot === null)
+    return run3 === null ? evidence(target, "NOT_CONFIGURED", null) : evidence(target, "UNKNOWN", null, {
+      remediation: "The task started with a policy that is gone from the default branch; ask the maintainer."
+    });
+  if (run3 === null)
+    return evidence(target, "STALE_POLICY", snapshot, {
+      remediation: `No policy is pinned for this task: run \`cw policy pin --issue ${opts.issue}\` first.`
+    });
+  if (stalenessOf(run3, snapshot) !== null) return evidence(target, "STALE_POLICY", snapshot);
+  return evaluate(target, snapshot, await localVersions(ctx, opts.root, opts.branch));
+}
+async function checkPullPolicy(ctx, repo, pr, branch) {
+  const target = { repository: repo, issue: null, pr, enforcement: "advisory" };
+  const read2 = () => ghJson(ctx, ["api", `repos/${repo}/pulls/${pr}`]);
+  const [pull, snapshot] = await Promise.all([read2(), resolvePolicy(ctx, repo, branch)]);
+  if (snapshot === null) return evidence(target, "NOT_CONFIGURED", null);
+  const compare = await ghJson(ctx, [
+    ...["api", `repos/${repo}/compare/${pull.base.sha}...${pull.head.sha}?per_page=1`]
+  ]);
+  const baseSha = compare.merge_base_commit.sha;
+  const [base, head] = await Promise.all([
+    treeFiles(ctx, repo, baseSha),
+    treeFiles(ctx, repo, pull.head.sha)
+  ]);
+  const result = evaluate(target, snapshot, { base, head, baseSha, headSha: pull.head.sha });
+  const [after, policyAfter] = await Promise.all([read2(), resolvePolicy(ctx, repo, branch)]);
+  if (policyAfter?.policySha256 !== snapshot.policySha256)
+    return {
+      ...result,
+      status: "STALE_POLICY",
+      remediation: "The policy changed during the check; run it again."
+    };
+  if (after.head.sha !== pull.head.sha || after.base.sha !== pull.base.sha)
+    return {
+      ...result,
+      status: "UNKNOWN",
+      remediation: "The PR changed during the check; run it again."
+    };
+  return result;
 }
 
 // src/cli.ts
@@ -6582,6 +7026,10 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  policy status [--issue N]         the repository policy, as the agent must follow it
+  policy pin|check --issue N        note the policy a task starts with; check local changes
+  policy refresh --issue N          accept a changed policy; gated
+  policy verify-pr --pr N           check a pull request (advisory)
   scope setup --approver LOGIN      name a person who may approve file scopes
   scope plan --issue N --data FILE --out FILE
                                     propose the files an issue may change
@@ -6644,9 +7092,9 @@ function print(out, value, human) {
 `);
 }
 function readInput(path) {
-  if (path === "-") return readFileSync3(0, "utf8");
+  if (path === "-") return readFileSync4(0, "utf8");
   try {
-    return readFileSync3(path, "utf8");
+    return readFileSync4(path, "utf8");
   } catch {
     throw new CutwaterError("USAGE", `Cannot read ${path}`);
   }
@@ -6966,6 +7414,129 @@ $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
 }
+async function cmdPolicy(env, sub) {
+  if (sub === void 0 || !["status", "pin", "check", "refresh", "verify-pr"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: policy status [--issue N] | policy pin --issue N | policy check --issue N | policy refresh --issue N [--yes policy-refresh] | policy verify-pr --pr N"
+    );
+  await requireAuth(env);
+  const repo = (await pinned(env, { requireRepo: true })).repo;
+  const branch = (await repoView(env.ctx, repo))?.defaultBranch;
+  if (!branch) throw new CutwaterError("NOT_FOUND", "The default branch is unknown");
+  const issue = intFlag(env.args, "issue");
+  if (sub === "check" || sub === "verify-pr") {
+    const pr = intFlag(env.args, "pr");
+    if (sub === "check" ? issue === null : pr === null)
+      throw new CutwaterError(
+        "USAGE",
+        sub === "check" ? "policy check needs --issue N" : "policy verify-pr needs --pr N"
+      );
+    const target = { repository: repo, issue, pr };
+    let result = pr === null || sub === "check" ? await orUnknownPolicy(
+      { ...target, pr: null, enforcement: "local" },
+      () => checkLocalPolicy(env.ctx, { repo, issue, branch, root: env.root })
+    ) : await orUnknownPolicy(
+      { ...target, enforcement: "advisory" },
+      () => checkPullPolicy(env.ctx, repo, pr, branch)
+    );
+    if (boolFlag(env.args, "strict"))
+      result = {
+        ...result,
+        status: "UNENFORCED",
+        remediation: `Strict mode needs a verifier outside the agent's control and a required check; neither exists yet. Without --strict the result is ${result.status}.`
+      };
+    print(env.out, result, () => humanPolicy(result));
+    return POLICY_EXIT[result.status];
+  }
+  const snapshot = await resolvePolicy(env.ctx, repo, branch);
+  const run3 = issue === null ? null : await readRun(env.ctx, repo, issue);
+  if (snapshot === null) {
+    const state = run3 === null ? "NOT_CONFIGURED" : "UNKNOWN";
+    print(
+      env.out,
+      { state, run: run3 },
+      () => run3 === null ? `➖ No policy: ${POLICY_PATH} does not exist on ${branch}` : `❔ The policy this task started with is gone from ${branch}; ask the maintainer`
+    );
+    return POLICY_EXIT[state];
+  }
+  const stale = stalenessOf(run3, snapshot);
+  const rules = guidance(snapshot);
+  const changes = stale ? [
+    ...stale.diff.tightened.map((line) => `   + stricter: ${line}`),
+    ...stale.diff.loosened.map((line) => `   - looser: ${line}`),
+    ...stale.problem ? [`   ⚠️  ${stale.problem}`] : []
+  ] : [];
+  if (sub === "status") {
+    const pin = run3 === null ? "none" : stale ? "stale" : "current";
+    print(
+      env.out,
+      { state: "ADVISORY", pin, snapshot, stale, guidance: rules },
+      () => [
+        "📜 Policy: advisory. GitHub does not block a merge because of it.",
+        ...rules.map((line) => `   ${line}`),
+        ...issue === null ? [] : [`   Pin for #${issue}: ${pin}`],
+        ...changes
+      ].join("\n")
+    );
+    return stale ? EXIT.CONFLICT : EXIT.OK;
+  }
+  if (issue === null) throw new CutwaterError("USAGE", `policy ${sub} needs --issue N`);
+  if (sub === "pin" && stale !== null)
+    throw new CutwaterError(
+      "CONFLICT",
+      `#${issue} is pinned to another policy`,
+      void 0,
+      `Run \`cw policy refresh --issue ${issue}\``
+    );
+  if (sub === "refresh" && run3 === null)
+    throw new CutwaterError(
+      "USAGE",
+      `#${issue} has no pin; run \`cw policy pin --issue ${issue}\``
+    );
+  if (sub === "refresh" && stale !== null) {
+    if (stale.problem !== null) throw new CutwaterError("CONFLICT", stale.problem);
+    if (!approvals(env.args)?.has("policy-refresh") && !env.ctx.dryRun) {
+      print(
+        env.out,
+        { status: "needs-confirmation", stale, guidance: rules },
+        () => [
+          `🔒 The policy changed since #${issue} started:`,
+          ...changes.length > 0 ? changes : ["   only the formatting"],
+          "   Show this to the user, then re-run with --yes policy-refresh."
+        ].join("\n")
+      );
+      return EXIT.NEEDS_CONFIRMATION;
+    }
+  }
+  const next = run3 === null || stale !== null ? await recordRun(env.ctx, repo, issue, run3, snapshot, now()) : run3;
+  const status2 = env.ctx.dryRun ? "dry-run" : next === run3 ? "unchanged" : `${sub}ed`.replace("pined", "pinned");
+  print(
+    env.out,
+    { status: status2, run: next, guidance: rules },
+    () => [
+      `📌 #${issue}: ${status2}`,
+      ...rules.map((line) => `   ${line}`),
+      ...stale ? [`   Next: cw policy check --issue ${issue}`] : []
+    ].join("\n")
+  );
+  return EXIT.OK;
+}
+function humanPolicy(result) {
+  const mark2 = result.status === "PASS" ? "✅" : result.status === "NOT_CONFIGURED" ? "➖" : "🔒";
+  return [
+    `${mark2} Policy check (${result.enforcement}): ${result.status}`,
+    ...result.policy ? [
+      `   Policy: revision ${result.revision}, sha256 ${result.policy.policySha256.slice(0, 12)}`
+    ] : [],
+    ...result.baseSha ? [`   Compared: ${result.baseSha.slice(0, 7)} → ${result.headSha?.slice(0, 7) ?? "?"}`] : [],
+    ...result.ruleResults.flatMap((rule) => [
+      `   ${rule.status} ${rule.ruleId}`,
+      ...rule.evidence.map((line) => `      ${line}`)
+    ]),
+    `   ${result.remediation}`
+  ].join("\n");
+}
 async function cmdScope(env, sub) {
   if (sub === void 0 || !["setup", "plan", "approval-message", "status", "check", "pr-check"].includes(sub))
     throw new CutwaterError(
@@ -7010,7 +7581,7 @@ async function cmdScope(env, sub) {
     );
     const next = withApprovers(manifest, approvers, now());
     if (next !== manifest && !env.ctx.dryRun)
-      writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next));
+      writeTextAtomic(join12(env.root, MANIFEST_PATH), serializeManifest(next));
     print(
       env.out,
       { approvers },
@@ -7030,7 +7601,7 @@ async function cmdScope(env, sub) {
     const approvals2 = await loadApprovals(env.ctx, repo, issue, approvers);
     const current = approvals2.chain.at(-1) ?? null;
     if (sub === "status") {
-      const names = approvers.map((entry) => `@${entry.login}`).join(", ");
+      const names2 = approvers.map((entry) => `@${entry.login}`).join(", ");
       print(
         env.out,
         { approvers, ...approvals2, enforcement: "advisory" },
@@ -7040,7 +7611,7 @@ async function cmdScope(env, sub) {
           ...(current?.policy.sensitiveExceptions ?? []).map(
             (rule) => `   ${rule.path} (sensitive): ${rule.reason}`
           ),
-          `   Approvers: ${names || "none on the default branch; run `cw scope setup --approver <login>`"}`,
+          `   Approvers: ${names2 || "none on the default branch; run `cw scope setup --approver <login>`"}`,
           "   Level: advisory. GitHub does not block a merge because of it.",
           ...approvals2.ignored.map((entry) => `   ⚠️  Ignored: ${entry} is not an approver`)
         ].join("\n")
@@ -7129,7 +7700,7 @@ async function cmdMergeGuard(env, sub) {
   const { repo } = await pinned(env, { requireRepo: true });
   const { manifest } = readManifest(env.root);
   const write = (next2) => {
-    if (next2 !== manifest) writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next2));
+    if (next2 !== manifest) writeTextAtomic(join12(env.root, MANIFEST_PATH), serializeManifest(next2));
   };
   if (sub === "status") {
     const status3 = await guardStatus(env.ctx, repo, manifest);
@@ -7145,8 +7716,8 @@ async function cmdMergeGuard(env, sub) {
   if (sub === "record-denial") {
     const guard = manifest.mergeGuard;
     if (guard === void 0) throw new CutwaterError("USAGE", "No merge guard is recorded");
-    const evidence = requireFlag(env.args, "evidence");
-    if (!evidence.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`))
+    const evidence2 = requireFlag(env.args, "evidence");
+    if (!evidence2.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`))
       throw new CutwaterError("VALIDATION", `--evidence must be a link into ${repo}`);
     const status3 = await guardStatus(env.ctx, repo, manifest);
     if (status3 === null || status3.state === "drifted" || status3.viewer === null)
@@ -7157,15 +7728,15 @@ async function cmdMergeGuard(env, sub) {
     if (!approvals(env.args)?.has("merge-guard-denial")) {
       print(
         env.out,
-        { status: "needs-confirmation", evidence },
+        { status: "needs-confirmation", evidence: evidence2 },
         () => "🔒 Only a person may confirm that GitHub refused a merge by the agent. Ask, then re-run with --yes merge-guard-denial."
       );
       return EXIT.NEEDS_CONFIRMATION;
     }
-    write(withGuard(manifest, { ...guard, denial: { evidence, recordedAt: now() } }, now()));
+    write(withGuard(manifest, { ...guard, denial: { evidence: evidence2, recordedAt: now() } }, now()));
     print(
       env.out,
-      { status: "recorded", evidence },
+      { status: "recorded", evidence: evidence2 },
       () => "✅ Recorded; run `cw merge-guard status`"
     );
     return EXIT.OK;
@@ -7279,7 +7850,7 @@ async function cmdBot(env, sub) {
       );
     const next = withBot(manifest, report.bot, now());
     recorded = next !== manifest;
-    if (recorded) writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next));
+    if (recorded) writeTextAtomic(join12(env.root, MANIFEST_PATH), serializeManifest(next));
   }
   print(
     env.out,
@@ -7388,7 +7959,7 @@ async function cmdProject(env, sub) {
     });
     written = next.changed ? "written" : "unchanged";
     if (next.changed)
-      writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next.manifest));
+      writeTextAtomic(join12(env.root, MANIFEST_PATH), serializeManifest(next.manifest));
   }
   const error = result.error?.toJSON() ?? null;
   print(env.out, { ...result, error, manifest: written }, () => humanProject(result, written));
@@ -7418,21 +7989,21 @@ Show the user the Projects section of the plan, then re-run with --yes <ids>.`;
 }
 async function cmdManifest(env, sub) {
   if (sub === "validate") {
-    const read = readManifest(env.root);
+    const read2 = readManifest(env.root);
     const result2 = {
       path: MANIFEST_PATH,
-      exists: read.exists,
-      valid: read.manifest !== null,
-      schemaVersion: read.manifest?.schemaVersion ?? null,
-      errors: read.errors
+      exists: read2.exists,
+      valid: read2.manifest !== null,
+      schemaVersion: read2.manifest?.schemaVersion ?? null,
+      errors: read2.errors
     };
     print(
       env.out,
       result2,
-      () => !read.exists ? `❌ ${MANIFEST_PATH} not found` : read.manifest ? `✅ ${MANIFEST_PATH} is valid (schema v${read.manifest.schemaVersion})` : `❌ ${MANIFEST_PATH} is invalid:
-  ${read.errors.join("\n  ")}`
+      () => !read2.exists ? `❌ ${MANIFEST_PATH} not found` : read2.manifest ? `✅ ${MANIFEST_PATH} is valid (schema v${read2.manifest.schemaVersion})` : `❌ ${MANIFEST_PATH} is invalid:
+  ${read2.errors.join("\n  ")}`
     );
-    return read.manifest ? EXIT.OK : EXIT.ERROR;
+    return read2.manifest ? EXIT.OK : EXIT.ERROR;
   }
   if (sub !== "write")
     throw new CutwaterError("USAGE", "Usage: manifest validate | manifest write --answers FILE");
@@ -7457,7 +8028,7 @@ async function cmdManifest(env, sub) {
     now: now()
   });
   if (changed && !env.ctx.dryRun)
-    writeTextAtomic(resolve2(env.root, MANIFEST_PATH), serializeManifest(manifest));
+    writeTextAtomic(resolve3(env.root, MANIFEST_PATH), serializeManifest(manifest));
   const result = {
     written: changed && !env.ctx.dryRun,
     changed,
@@ -7696,7 +8267,7 @@ async function cmdSeed(env, repo) {
       updatedAt: now(),
       choices: { ...manifest.choices, project: { ...choice, seeded: true } }
     };
-    writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next));
+    writeTextAtomic(join12(env.root, MANIFEST_PATH), serializeManifest(next));
   }
   const last = results.at(-1)?.outcome;
   const setupIssue = results.find((r) => r.key === SETUP_KEY)?.outcome.issue?.number ?? null;
@@ -7780,7 +8351,7 @@ async function run2(argv) {
 `);
     return command || boolFlag(args, "help") ? EXIT.OK : EXIT.ERROR;
   }
-  const cwd = resolve2(stringFlag(args, "cwd") ?? process.cwd());
+  const cwd = resolve3(stringFlag(args, "cwd") ?? process.cwd());
   const ctx = createContext({ cwd, dryRun: boolFlag(args, "dry-run") });
   const info = await gitInfo(ctx);
   const env = { ctx, args, out, root: info.root ?? cwd };
@@ -7821,6 +8392,8 @@ async function run2(argv) {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "policy":
+      return cmdPolicy(env, sub);
     case "scope":
       return cmdScope(env, sub);
     case "merge-guard":
