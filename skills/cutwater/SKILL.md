@@ -12,7 +12,7 @@ description: >-
 license: Apache-2.0
 compatibility: Requires git, GitHub CLI (gh) authenticated, Node.js 18+ for helper scripts, and network access to github.com.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   author: "Ayush Kumar Shaw"
 ---
 

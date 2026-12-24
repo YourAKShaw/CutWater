@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** Skill version; must match SKILL.md metadata.version, package.json and plugin.json. */
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 /**
  * Newest `.github/cutwater.json` format this helper reads and writes. v1 stays
