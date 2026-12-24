@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `npm run evals:compliance` measures whether an agent keeps the workflow rules under pressure. It scores the commands that were run, without a model as judge, and separates agent failures from harness failures ([#72](https://github.com/YourAKShaw/CutWater/issues/72)).
 - Sandbox fixtures, eval scenarios and triggering prompts for GitHub Projects. `sandbox/reset.mjs --projects` can rebuild them on a throwaway account ([#19](https://github.com/YourAKShaw/CutWater/issues/19)).
 - `cw invariants` keeps short rules that span several files in `.github/cutwater-invariants.json`, each with its source. It gives an agent only those a task touches, and marks a rule whose source changed instead of applying it ([#74](https://github.com/YourAKShaw/CutWater/issues/74)).
 - `cw scope drift` compares a mid-task request with the issue and its files, and lists the signs that it may be another task. It is a hint: the user still decides ([#73](https://github.com/YourAKShaw/CutWater/issues/73)).
