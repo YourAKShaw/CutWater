@@ -99,7 +99,7 @@ The code of conduct is Contributor Covenant 3.0, with the reporting contact fill
 5. **Project, if chosen.** Run `cw project ensure --plan <plan> --yes <ids>` with the approved `project-*` ids. It works for both commit modes, because it does not touch git. It creates or adopts the board, links it, adds fields and options, checks the result live, and writes the manifest last. Show the user its by-hand follow-ups.
    - Exit 4: the board changed since the plan, or an entry is a conflict. Run `plan` again.
    - Any other failure: it reports what exists and does not touch the manifest. Run `plan` again: it finds the board by its title and offers to adopt it, so no second board is made.
-   - If the user chose seeding, run `cw issue seed` now (the task-lifecycle reference, "Seeding the first board"), so its manifest flag is part of the setup commit too.
+   - If the user chose seeding, run `cw issue seed` now (the projects reference, "Seeding the first board"), so its manifest flag is part of the setup commit too.
 6. **Commit.**
    - `commitMode: "direct"` (empty repository only, gated): commit on the default branch and run `git push -u origin <defaultBranch>`.
    - `commitMode: "pr"`: `git switch -c <login>/chore/0-repo-setup`, commit, push, and open a PR titled `chore(repo): :tada: set up repository with cutwater`. Its body says that the bootstrap PR has no issue. If a setup issue was seeded, use `<login>/chore/<n>-repository-setup` and `Closes #<n>` instead.

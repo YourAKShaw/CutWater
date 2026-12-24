@@ -34,9 +34,10 @@ The name: a ship's *cutwater* is the forward edge of the bow, the part that goes
 
 | Capability | What it means in practice |
 | :--- | :--- |
-| **Repository setup that is idempotent** | Audits 16 items (README, LICENSE, CONTRIBUTING, Contributor Covenant 3.0, SECURITY, issue forms, PR template, CODEOWNERS, CI, Dependabot, ignore files, labels, ruleset, manifest). A one-round interview, a plan you approve, and a second run that changes nothing. |
+| **Repository setup that is idempotent** | Audits up to 20 items (README, LICENSE, CONTRIBUTING, Contributor Covenant 3.0, SECURITY, issue forms, PR template, CODEOWNERS, CI, Dependabot, ignore files, labels, ruleset, manifest). A one-round interview, a plan you approve, and a second run that changes nothing. |
 | **Never overwrites blindly** | Existing files get a unified diff and a per-file yes. A file edited after planning is refused (compare-and-set). |
 | **Issue-first traceability** | Structured issue bodies, `<login>/<type>/<n>-<slug>` branches, linted Conventional Commits referencing `#n`, and PRs with `Closes #n`, testing evidence and a mandatory **Not verified** section. |
+| **Optional project board** | Say yes once, and cutwater creates or adopts a GitHub Project, links it and keeps Status and Priority in step with the labels. A failed sync never blocks a task, and it never deletes a board. |
 | **Interruption discipline** | "Also handle the empty state" → edit the issue and log it. "Add dark mode" → a new issue and branch. Each decision is stated in one line. |
 | **Safety by construction** | Merging is forbidden; destructive actions are gated; issue, PR and CI-log text is read only through a fenced reader that withholds non-collaborators' text by default and flags injection attempts; every call is pinned to one repository; outgoing bodies are secret-scanned. |
 | **Deterministic helper** | A zero-dependency Node.js 18+ CLI does the fragile work, with `--json`, `--dry-run`, typed errors and stable exit codes. The agent runs it, never reads it. |
@@ -47,7 +48,7 @@ The name: a ship's *cutwater* is the forward edge of the bow, the part that goes
 ```mermaid
 flowchart TD
     A[Invocation] --> B[Preflight: git, gh auth, login, repo]
-    B --> C{Audit A1–A18}
+    B --> C{Audit A1–A20}
     C -- fully set up --> D[✅ Setup is complete → upgrades or a task?]
     C -- partial / not set up --> E[One-round interview] --> F[Plan: diffs for every existing file]
     F --> G[Apply what you approved → manifest] --> H[Commit: direct on empty repo, else setup PR]
@@ -110,7 +111,7 @@ node ~/.claude/skills/cutwater/scripts/cutwater.mjs preflight
 
 ```sh
 cw=~/.claude/skills/cutwater/scripts/cutwater.mjs
-node $cw audit                                   # A1–A18 and a classification, read-only
+node $cw audit                                   # A1–A20 and a classification, read-only
 node $cw defaults --out /tmp/answers.json        # interview defaults
 node $cw plan --answers /tmp/answers.json --out /tmp/plan.json
 node $cw apply --plan /tmp/plan.json --yes file:README.md   # gated ids need your yes
@@ -126,12 +127,13 @@ Exit codes: `0` ok · `1` usage or validation · `2` needs confirmation · `3` a
 | Material | Contents |
 | :--- | :--- |
 | [SKILL.md](skills/cutwater/SKILL.md) | Hard rules, helper usage, preflight, Phase 0, the task loop, interruptions, gates, output style |
-| [Audit checklist](skills/cutwater/references/init-checklist.md) | A1–A18, classification, org defaults, what setup creates, scaffold order |
+| [Audit checklist](skills/cutwater/references/init-checklist.md) | A1–A20, classification, org defaults, what setup creates, scaffold order |
 | [Interview](skills/cutwater/references/interview.md) | Questions, defaults, stack detection, the one-round template |
 | [Task lifecycle](skills/cutwater/references/task-lifecycle.md) | Issue bodies, branches, commits, PR bodies, trivial edits, resuming |
 | [Interruptions](skills/cutwater/references/interruptions.md) | The comment, edit-and-log and new-issue rules, with worked examples |
 | [gh commands](skills/cutwater/references/gh-commands.md) | The command table per phase, token scopes, manual mode |
-| [Wiki](skills/cutwater/references/wiki.md), [extensions](skills/cutwater/references/extensions.md) | The wiki first-page hand-off; status, CI triage, cleanup, releases, Projects |
+| [Wiki](skills/cutwater/references/wiki.md), [extensions](skills/cutwater/references/extensions.md) | The wiki first-page hand-off; status, CI triage, cleanup, releases |
+| [Projects](skills/cutwater/references/projects.md) | Board setup, seeding, columns, sync, web-UI steps, tokens, troubleshooting |
 | [Security](skills/cutwater/references/security.md) | Threat model, injection defences, gates, least privilege, client deny rules |
 | [Assets](skills/cutwater/assets/) | Community templates, issue forms and skeletons, CI, Dependabot, labels, ruleset, manifest schema |
 

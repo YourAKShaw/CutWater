@@ -4,10 +4,11 @@ description: >-
   Runs a GitHub-native, issue-first development workflow with the gh CLI.
   Audits and sets up a repository (README, LICENSE, CONTRIBUTING, CODE_OF_CONDUCT,
   SECURITY, issue forms, PR template, CODEOWNERS, CI workflows, Dependabot, labels,
-  branch rulesets), then drives each task as issue → branch → Conventional Commits →
+  branch rulesets, an optional GitHub Projects board), then drives each task as issue → branch → Conventional Commits →
   pull request for the user to review and merge. Use when the user invokes cutwater,
   asks to set up or audit a GitHub repo, start or continue a task, open an issue or PR,
-  change task scope mid-work, update the wiki, or check repo status.
+  change task scope mid-work, set up or update a project board or kanban for the repo,
+  update the wiki, or check repo status.
 license: Apache-2.0
 compatibility: Requires git, GitHub CLI (gh) authenticated, Node.js 18+ for helper scripts, and network access to github.com.
 metadata:
@@ -161,6 +162,7 @@ Merging is not a gate: it is **forbidden**.
 - **CodeRabbit (when chosen):** after scaffolding, give the user the checklist in [coderabbit.md](references/coderabbit.md): app install, a seat for a bot author, re-review commands, stale change requests.
 - **Wiki (on request):** [wiki.md](references/wiki.md). A new wiki cannot be cloned until its first page exists, so `cw wiki-check` hands off to the user.
 - **Invariants:** if `.github/cutwater-invariants.json` exists, run `cw invariants for-task --issue N` before editing and again when new areas are touched: [invariants.md](references/invariants.md).
+- **GitHub Projects board (when chosen):** setup, columns, drift, web-UI steps and troubleshooting: [projects.md](references/projects.md). Never delete a board, field or card.
 - **Repository policy:** if `cw policy status` shows one, pin it when a task starts and follow [policy.md](references/policy.md).
 - **Status:** `cw status` (read-only).
 - **CI triage, post-merge cleanup, releases:** [extensions.md](references/extensions.md).

@@ -89,6 +89,21 @@ agent › Issue #1 🐛 fix: accept plus signs in sign-in emails · branch octoc
         Ready for your review — I will not merge.
 ```
 
+With a project board (after `gh auth refresh -s project`):
+
+```text
+you   › set up this repo, with a project board
+agent › 🧭 … Projects: on, title "demo Development", new board, fields Status and Priority …
+you   › ok
+agent › 📋 Plan: 16 create … 🔒 project-create, project-link, Status options In Review and Blocked
+        🔒 Needs your yes: create the board "demo Development" for octocat and link it?
+you   › yes
+agent › ✅ Board #3 created, linked and recorded
+        By hand, in the web UI: add a Board view, and turn on the auto-add workflow
+you   › start a task to add search
+agent › Issue #1 → In Progress … PR #2 → In Review
+```
+
 ## Explicit-only invocation
 
 The skill keeps implicit invocation on, because its first actions (preflight, audit, status) are read-only and every write is gated. To require explicit invocation:
