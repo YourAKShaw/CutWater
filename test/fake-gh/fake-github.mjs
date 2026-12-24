@@ -4,6 +4,7 @@
 // An in-memory stand-in for the parts of GitHub that cutwater talks to
 // through gh. Used directly by unit tests and through test/fake-gh/bin/gh
 // by integration tests. Unsupported commands fail loudly (exit 2).
+import { Buffer } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { URLSearchParams } from "node:url";
 import { handleGraphql, handleProject } from "./projects.mjs";
@@ -255,6 +256,34 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
     const repo = state.repos[match[1]];
     if (!repo) return fail("HTTP 404: Not Found");
     const rest = match[2];
+    if (method === "GET" && rest.startsWith("contents/")) {
+      const text = repo.contents?.[rest.slice("contents/".length)];
+      return text === undefined
+        ? fail("HTTP 404: Not Found")
+        : json({ encoding: "base64", content: Buffer.from(text).toString("base64") });
+    }
+    const paged = /^(issues\/(\d+)\/comments|pulls\/(\d+)\/files)\?per_page=100&page=(\d+)$/.exec(
+      rest,
+    );
+    if (method === "GET" && paged) {
+      const all = paged[2]
+        ? (repo.issueComments?.[paged[2]] ?? [])
+        : (repo.pullData?.[paged[3]]?.files ?? []);
+      const page = Number(paged[4]);
+      return json(all.slice((page - 1) * 100, page * 100));
+    }
+    const pull = /^pulls\/(\d+)$/.exec(rest);
+    if (method === "GET" && pull) {
+      const data = repo.pullData?.[pull[1]];
+      if (!data) return fail("HTTP 404: Not Found");
+      const head = data.heads.length > 1 ? data.heads.shift() : data.heads[0];
+      return json({
+        ...{ state: "open", changed_files: data.count ?? data.files.length },
+        ...{ head: { sha: head, ref: data.ref }, base: { sha: "base", ref: "main" } },
+      });
+    }
+    if (method === "GET" && rest.startsWith("git/trees/"))
+      return json({ truncated: repo.truncated === true, tree: repo.tree ?? [] });
     if (rest === "rulesets" && method === "GET")
       return json(
         repo.rulesets.map(({ id, name, target, enforcement }) => ({

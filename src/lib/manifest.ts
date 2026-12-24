@@ -113,6 +113,24 @@ export interface Manifest {
   bot?: ManifestBot;
   /** v2 only. The human-only merge guard, as last verified live. */
   mergeGuard?: ManifestMergeGuard;
+  /** v2 only. People who may approve a file scope. Trusted only from the default branch. */
+  scopeGuard?: { approvers: { login: string; id: number }[] };
+}
+
+function scopeGuardProblems(value: unknown): string[] {
+  const list = isObject(value) && Object.keys(value).length === 1 ? value.approvers : null;
+  return Array.isArray(list) &&
+    list.length > 0 &&
+    list.length <= 20 &&
+    list.every(
+      (entry: unknown) =>
+        isObject(entry) &&
+        Object.keys(entry).length === 2 &&
+        typeof entry.login === "string" &&
+        Number.isSafeInteger(entry.id),
+    )
+    ? []
+    : ["scopeGuard.approvers must list 1 to 20 people as {login, id}"];
 }
 
 export interface ManifestMergeGuard {
@@ -234,6 +252,7 @@ export function validateManifest(value: unknown): string[] {
     "project",
     "bot",
     "mergeGuard",
+    "scopeGuard",
   ]);
   for (const key of Object.keys(value))
     if (!allowed.has(key)) errors.push(`unknown property "${key}"`);
@@ -301,6 +320,10 @@ export function validateManifest(value: unknown): string[] {
     errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
     if ("identity" in choices && !["bot", "user"].includes(String(choices.identity)))
       errors.push("choices.identity must be bot or user");
+    if ("scopeGuard" in value) {
+      if (!v2) errors.push("scopeGuard needs schemaVersion 2");
+      errors.push(...scopeGuardProblems(value.scopeGuard));
+    }
     if ("mergeGuard" in value) {
       if (!v2) errors.push("mergeGuard needs schemaVersion 2");
       errors.push(...mergeGuardProblems(value.mergeGuard));
@@ -577,6 +600,7 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
     },
     ...(project ? { project } : {}),
     ...(bot ? { bot } : {}),
+    ...(input.previous?.scopeGuard ? { scopeGuard: input.previous.scopeGuard } : {}),
     ...(input.previous?.mergeGuard ? { mergeGuard: input.previous.mergeGuard } : {}),
   };
   const changed =
@@ -606,6 +630,17 @@ export function withBot(manifest: Manifest, bot: ManifestBot, now: string): Mani
     return manifest;
   const next = asV2(manifest, now);
   return { ...next, choices: { ...next.choices, identity: "bot" }, bot };
+}
+
+/** Record who may approve a file scope; the same object comes back when nothing changed. */
+export function withApprovers(
+  manifest: Manifest,
+  approvers: { login: string; id: number }[],
+  now: string,
+): Manifest {
+  return JSON.stringify(manifest.scopeGuard?.approvers) === JSON.stringify(approvers)
+    ? manifest
+    : { ...asV2(manifest, now), scopeGuard: { approvers } };
 }
 
 /** Record a verified guard. A changed ruleset or agent drops the old refusal record. */

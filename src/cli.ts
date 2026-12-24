@@ -51,6 +51,7 @@ import {
   buildManifest,
   readManifest,
   serializeManifest,
+  withApprovers,
   withBot,
   withGuard,
   type ManifestFile,
@@ -82,6 +83,23 @@ import { createSeeds, prepareSeeds, SETUP_KEY, validateSeeds } from "./lib/seed.
 import { botConfigPath, botGuide, loadBotConfig, mintToken, verifyBot } from "./lib/bot.ts";
 import { isBotToken, type BotSession } from "./lib/identity.ts";
 import { ensureGuard, guardStatus, planGuard, type GuardStatus } from "./lib/mergeguard.ts";
+import {
+  checkLocal,
+  checkPull,
+  orUnknown,
+  SCOPE_EXIT,
+  type JudgedPath,
+  type ScopeResult,
+} from "./lib/scopecheck.ts";
+import {
+  approvalComment,
+  loadApprovals,
+  policyDigest,
+  policyProblems,
+  proposePolicy,
+  trustedApprovers,
+  type ScopePolicy,
+} from "./lib/scopepolicy.ts";
 import { readText, writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -90,6 +108,7 @@ const BOOLEANS = new Set([
   "force-new",
   "label-changed",
   "record",
+  "strict",
   "json",
   "dry-run",
   "offline",
@@ -116,6 +135,14 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  scope setup --approver LOGIN      name a person who may approve file scopes
+  scope plan --issue N --data FILE --out FILE
+                                    propose the files an issue may change
+  scope approval-message --plan FILE --out FILE
+                                    the comment an approver posts by hand
+  scope status --issue N            the approved scope of an issue
+  scope check --issue N             compare local changes with the approved scope
+  scope pr-check --pr N [--issue N] compare a pull request with it (advisory)
   merge-guard plan|ensure --human LOGIN [--yes merge-guard]
                                     let only this person update the default branch
   merge-guard status                live state, judged as the agent
@@ -527,6 +554,161 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
       : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`,
   );
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+
+/** `scope …`: the approved file scope of an issue (ADR 0015). Only `setup` writes, and only the manifest. */
+async function cmdScope(env: Env, sub: string | undefined): Promise<number> {
+  if (
+    sub === undefined ||
+    !["setup", "plan", "approval-message", "status", "check", "pr-check"].includes(sub)
+  )
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: scope setup --approver LOGIN | scope plan --issue N --data FILE --out FILE | scope approval-message --plan FILE --out FILE | scope status --issue N | scope check --issue N [--plan FILE] | scope pr-check --pr N [--issue N]",
+    );
+  if (sub === "approval-message") {
+    const policy = readJsonFile(requireFlag(env.args, "plan"));
+    const problems = policyProblems(policy);
+    if (problems.length > 0)
+      throw new CutwaterError("VALIDATION", `The plan is invalid: ${problems.join("; ")}`);
+    const message = approvalComment(policy as ScopePolicy);
+    const target = requireFlag(env.args, "out");
+    writeFileSync(target, message);
+    const { issue } = policy as ScopePolicy;
+    print(env.out, { message, out: target }, () =>
+      [
+        `📝 Wrote ${target}. An approver must read it and post it unchanged on #${issue}, from their own account.`,
+        "   Never post it for them: a comment by the agent's account does not count.",
+      ].join("\n"),
+    );
+    return EXIT.OK;
+  }
+
+  await requireAuth(env);
+  const { repo: found } = await pinned(env, { requireRepo: true });
+  const repo = found as string;
+  if (sub === "setup") {
+    const login = requireFlag(env.args, "approver");
+    const { manifest } = readManifest(env.root);
+    if (manifest === null)
+      throw new CutwaterError("USAGE", "The scope guard needs a valid manifest; run setup first");
+    const person = await ghJson<{ login: string; id: number; type: string }>(env.ctx, [
+      ...["api", `users/${login}`],
+    ]);
+    if (person.type !== "User")
+      throw new CutwaterError("VALIDATION", `${login} is not a person's account`);
+    const known = (manifest.scopeGuard?.approvers ?? []).filter((entry) => entry.id !== person.id);
+    const approvers = [...known, { login: person.login, id: person.id }].sort(
+      (a, b) => a.id - b.id,
+    );
+    const next = withApprovers(manifest, approvers, now());
+    if (next !== manifest && !env.ctx.dryRun)
+      writeTextAtomic(join(env.root, MANIFEST_PATH), serializeManifest(next));
+    print(env.out, { approvers }, () =>
+      [
+        `✅ May approve a file scope: ${approvers.map((entry) => `@${entry.login}`).join(", ")}`,
+        "   It counts once this manifest is merged into the default branch.",
+      ].join("\n"),
+    );
+    return EXIT.OK;
+  }
+
+  const strict = boolFlag(env.args, "strict");
+  const viewer = await viewerLogin(env.ctx);
+  const issue = intFlag(env.args, "issue");
+  if (sub === "plan" || sub === "status") {
+    if (issue === null) throw new CutwaterError("USAGE", `scope ${sub} needs --issue N`);
+    const approvers = (await trustedApprovers(env.ctx, repo)) ?? [];
+    const approvals = await loadApprovals(env.ctx, repo, issue, approvers);
+    const current = approvals.chain.at(-1) ?? null;
+    if (sub === "status") {
+      const names = approvers.map((entry) => `@${entry.login}`).join(", ");
+      print(env.out, { approvers, ...approvals, enforcement: "advisory" }, () =>
+        [
+          `🧭 File scope of #${issue}: ${approvals.conflict ? `not usable: ${approvals.conflict}` : current ? `revision ${current.policy.revision}, approved by @${current.approver.login} (comment ${current.commentId})` : "none approved"}`,
+          ...(current?.policy.allow ?? []).map((rule) => `   ${rule.pattern}: ${rule.reason}`),
+          ...(current?.policy.sensitiveExceptions ?? []).map(
+            (rule) => `   ${rule.path} (sensitive): ${rule.reason}`,
+          ),
+          `   Approvers: ${names || "none on the default branch; run `cw scope setup --approver <login>`"}`,
+          "   Level: advisory. GitHub does not block a merge because of it.",
+          ...approvals.ignored.map((entry) => `   ⚠️  Ignored: ${entry} is not an approver`),
+        ].join("\n"),
+      );
+      return approvals.conflict ? EXIT.CONFLICT : EXIT.OK;
+    }
+    if (approvals.conflict) throw new CutwaterError("CONFLICT", approvals.conflict);
+    const input = readJsonFile(requireFlag(env.args, "data"));
+    const policy = proposePolicy(input, repo, issue, current);
+    const target = requireFlag(env.args, "out");
+    writeFileSync(target, `${JSON.stringify(policy, null, 2)}\n`);
+    const rules = (from: ScopePolicy | undefined) => [
+      ...(from?.allow ?? []).map((rule) => rule.pattern),
+      ...(from?.sensitiveExceptions ?? []).map((rule) => `${rule.path} (sensitive)`),
+    ];
+    const [before, after] = [rules(current?.policy), rules(policy)];
+    const added = after.filter((rule) => !before.includes(rule));
+    const removed = before.filter((rule) => !after.includes(rule));
+    print(env.out, { policy, digest: policyDigest(policy), added, removed, out: target }, () =>
+      [
+        `📝 Proposed file scope for #${issue}, revision ${policy.revision} (not approved)`,
+        ...added.map((rule) => `   + ${rule}`),
+        ...removed.map((rule) => `   - ${rule}`),
+        `   Next: cw scope approval-message --plan ${target} --out <file>`,
+      ].join("\n"),
+    );
+    return EXIT.OK;
+  }
+
+  let result: ScopeResult;
+  if (sub === "check") {
+    if (issue === null) throw new CutwaterError("USAGE", "scope check needs --issue N");
+    const plan = stringFlag(env.args, "plan");
+    const proposal = plan === null ? null : readJsonFile(plan);
+    if (proposal !== null && policyProblems(proposal).length > 0)
+      throw new CutwaterError("VALIDATION", "The plan is invalid; make it with `cw scope plan`");
+    const digest = proposal === null ? null : policyDigest(proposal as ScopePolicy);
+    result = await orUnknown({ repo, issue, pr: null, enforcement: "local" }, async () => {
+      const branch = (await repoView(env.ctx, repo))?.defaultBranch;
+      if (!branch) throw new CutwaterError("NOT_FOUND", "The default branch is unknown");
+      return checkLocal(env.ctx, repo, issue, branch, digest);
+    });
+  } else {
+    const pr = intFlag(env.args, "pr");
+    if (pr === null) throw new CutwaterError("USAGE", "scope pr-check needs --pr N");
+    result = await orUnknown({ repo, issue, pr, enforcement: "advisory" }, () =>
+      checkPull(env.ctx, repo, pr, issue),
+    );
+  }
+  const approver = result.approvalCommentId === null ? null : viewer;
+  if (approver !== null && !isBotLogin(viewer))
+    result.notes.push(
+      `This session is signed in as @${viewer}, a person's account. If that person is an approver, the approval is not independent of the agent.`,
+    );
+  if (strict)
+    result = {
+      ...result,
+      verdict: "UNSUPPORTED",
+      nextAction: `Strict mode needs a verifier outside the agent's control and a required check; neither exists yet. Without --strict the verdict is ${result.verdict}.`,
+    };
+  print(env.out, result, () => humanScope(result));
+  return SCOPE_EXIT[result.verdict];
+}
+
+function humanScope(result: ScopeResult): string {
+  const allowed = result.paths.filter((path) => path.allowed).length;
+  const name = (path: JudgedPath) =>
+    JSON.stringify(path.previousPath ? `${path.previousPath} → ${path.path}` : path.path);
+  return [
+    `${result.verdict === "PASS" ? "✅" : "🔒"} Scope check (${result.enforcement}): ${result.verdict}`,
+    ...(result.revision === null ? [] : [`   Approved: revision ${result.revision}`]),
+    `   Changed: ${result.paths.length} files, ${allowed} in scope`,
+    ...result.paths
+      .filter((path) => !path.allowed)
+      .map((path) => `   ✗ ${name(path)} (${path.operation}): ${path.reason}`),
+    ...result.notes.map((note) => `   ⚠️  ${note}`),
+    `   ${result.nextAction}`,
+  ].join("\n");
 }
 
 /** `merge-guard plan|ensure|status|record-denial` (ADR 0014). */
@@ -1255,6 +1437,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "scope":
+      return cmdScope(env, sub);
     case "merge-guard":
       return cmdMergeGuard(env, sub);
     case "project":

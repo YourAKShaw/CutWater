@@ -633,7 +633,10 @@ var GIT_ALLOWED = /* @__PURE__ */ new Set([
   "log",
   "branch",
   "config",
-  "check-attr"
+  "check-attr",
+  "diff",
+  "ls-files",
+  "merge-base"
 ]);
 var API_WRITE_PATHS = [
   /^repos\/[^/]+\/[^/]+\/labels$/,
@@ -687,6 +690,9 @@ function assertAllowed(cmd, args, pinnedRepo, scope = {}) {
     }
     if (sub === "remote" && !["get-url", "-v"].includes(args[1] ?? "-v")) {
       throw forbidden("cutwater only reads git remotes");
+    }
+    if (sub === "diff" && (!["--raw", "--no-ext-diff", "--no-textconv"].every((flag) => args.includes(flag)) || args.some((arg) => arg.startsWith("--output")))) {
+      throw forbidden("cutwater reads only raw diffs, without external diff programs");
     }
     if (sub === "branch" && args.some((a) => /^-(d|D|m|M|c|C|f)$|^--(delete|move|copy|force)$/.test(a))) {
       throw forbidden("cutwater does not modify branches");
@@ -1712,6 +1718,12 @@ var RULESET_NAME = "cutwater-default-branch";
 var PROJECT_ITEMS = ["issues", "issues+prs"];
 var STATUS_OPTIONS = ["todo", "inProgress", "inReview", "blocked", "done"];
 var PRIORITY_OPTIONS = ["p0", "p1", "p2", "p3"];
+function scopeGuardProblems(value) {
+  const list = isObject(value) && Object.keys(value).length === 1 ? value.approvers : null;
+  return Array.isArray(list) && list.length > 0 && list.length <= 20 && list.every(
+    (entry) => isObject(entry) && Object.keys(entry).length === 2 && typeof entry.login === "string" && Number.isSafeInteger(entry.id)
+  ) ? [] : ["scopeGuard.approvers must list 1 to 20 people as {login, id}"];
+}
 function mergeGuardProblems(value) {
   if (!isObject(value)) return ["mergeGuard must be an object"];
   const errors = [];
@@ -1797,7 +1809,8 @@ function validateManifest(value) {
     "applied",
     "project",
     "bot",
-    "mergeGuard"
+    "mergeGuard",
+    "scopeGuard"
   ]);
   for (const key of Object.keys(value))
     if (!allowed.has(key)) errors.push(`unknown property "${key}"`);
@@ -1852,6 +1865,10 @@ function validateManifest(value) {
     errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
     if ("identity" in choices && !["bot", "user"].includes(String(choices.identity)))
       errors.push("choices.identity must be bot or user");
+    if ("scopeGuard" in value) {
+      if (!v2) errors.push("scopeGuard needs schemaVersion 2");
+      errors.push(...scopeGuardProblems(value.scopeGuard));
+    }
     if ("mergeGuard" in value) {
       if (!v2) errors.push("mergeGuard needs schemaVersion 2");
       errors.push(...mergeGuardProblems(value.mergeGuard));
@@ -2067,6 +2084,7 @@ function buildManifest(input) {
     },
     ...project ? { project } : {},
     ...bot ? { bot } : {},
+    ...input.previous?.scopeGuard ? { scopeGuard: input.previous.scopeGuard } : {},
     ...input.previous?.mergeGuard ? { mergeGuard: input.previous.mergeGuard } : {}
   };
   const changed = input.previous === null || serializeManifest({ ...next, updatedAt: "" }) !== serializeManifest({ ...input.previous, updatedAt: "" });
@@ -2089,6 +2107,9 @@ function withBot(manifest, bot, now2) {
     return manifest;
   const next = asV2(manifest, now2);
   return { ...next, choices: { ...next.choices, identity: "bot" }, bot };
+}
+function withApprovers(manifest, approvers, now2) {
+  return JSON.stringify(manifest.scopeGuard?.approvers) === JSON.stringify(approvers) ? manifest : { ...asV2(manifest, now2), scopeGuard: { approvers } };
 }
 function withGuard(manifest, guard, now2) {
   const { denial, ...old } = manifest.mergeGuard ?? {};
@@ -6023,12 +6044,519 @@ async function createSeeds(ctx, dir, repo, manifest, ready, opts) {
   return { results, complete: !ctx.dryRun };
 }
 
+// src/lib/changedpaths.ts
+var OPERATIONS = {
+  A: "add",
+  M: "modify",
+  D: "delete",
+  R: "rename",
+  C: "copy",
+  T: "typechange"
+};
+function kindOf(...modes) {
+  if (modes.includes("160000")) return "submodule";
+  return modes.includes("120000") ? "symlink" : "regular";
+}
+function parseRaw(output) {
+  const fields = output.split("\0");
+  if (fields.pop() !== "" && output !== "") throw new Error("the diff ended early");
+  const changed = [];
+  for (let i = 0; i < fields.length; ) {
+    const meta = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(fields[i++] ?? "");
+    if (!meta) throw new Error("the diff has an unknown format");
+    const operation = OPERATIONS[meta[3] ?? ""] ?? "unknown";
+    const first = fields[i++];
+    const second = operation === "rename" || operation === "copy" ? fields[i++] : void 0;
+    const path = second ?? first;
+    if (path === void 0 || first === void 0) throw new Error("the diff ended early");
+    changed.push({
+      ...{ path, operation, kind: kindOf(meta[1] ?? "", meta[2] ?? "") },
+      ...second === void 0 ? {} : { previousPath: first }
+    });
+  }
+  return changed;
+}
+async function localChanges(ctx, defaultBranch) {
+  const line = async (args) => {
+    const result = await git(ctx, args, { allowFailure: true });
+    return result.code === 0 ? result.stdout.trim() : null;
+  };
+  const head = await line(["rev-parse", "--verify", "HEAD"]);
+  const base = await line(["merge-base", "HEAD", `refs/remotes/origin/${defaultBranch}`]);
+  if (head === null || base === null)
+    return {
+      ...{ changed: [], base, head },
+      incomplete: `no common commit with origin/${defaultBranch}; fetch it (with full history) first`
+    };
+  const diff = ["diff", "--raw", "-z", "--no-abbrev", "--no-ext-diff", "--no-textconv"];
+  diff.push("--no-color", "--find-renames", "--ignore-submodules=none");
+  const outputs = await Promise.all([
+    git(ctx, [...diff, base, "--"]),
+    git(ctx, [...diff, "--cached", base, "--"])
+  ]);
+  const others = await git(ctx, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const all = /* @__PURE__ */ new Map();
+  try {
+    for (const change of outputs.flatMap((output) => parseRaw(output.stdout)))
+      all.set(`${change.operation}\0${change.previousPath ?? ""}\0${change.path}`, change);
+  } catch (error) {
+    return { changed: [], base, head, incomplete: error.message };
+  }
+  for (const path of others.stdout.split("\0").filter((entry) => entry !== ""))
+    all.set(`add\0\0${path}`, { path, operation: "add", kind: "regular" });
+  const changed = [...all.values()].sort(
+    (a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+  );
+  return { changed, base, head, incomplete: null };
+}
+
+// src/lib/pathrules.ts
+var MAX_LENGTH = 500;
+function pathProblem(path) {
+  if (path === "" || path.length > MAX_LENGTH) return "is empty or too long";
+  if (/[\p{Cc}\p{Cf}\\\uFFFD]/u.test(path))
+    return "has control, invisible or undecodable characters";
+  if (path.startsWith("/")) return "must be relative to the repository";
+  if (path.split("/").some((part) => part === "" || part === "." || part === ".."))
+    return "has an empty, . or .. segment";
+  return null;
+}
+function patternProblem(pattern) {
+  const problem = pathProblem(pattern);
+  if (problem !== null) return problem;
+  if (/[?[\]{}!]/.test(pattern)) return "uses a wildcard other than * and **";
+  const parts = pattern.split("/");
+  if (parts.some((part) => part.includes("**") && part !== "**"))
+    return "may use ** only as a whole segment";
+  if (parts[0]?.includes("*") === true) return "must start with a fixed name";
+  return null;
+}
+function segmentMatches(pattern, segment) {
+  const pieces = pattern.split("*");
+  if (pieces.length === 1) return pattern === segment;
+  const first = pieces[0] ?? "";
+  const last = pieces.at(-1) ?? "";
+  if (segment.length < first.length + last.length) return false;
+  if (!segment.startsWith(first) || !segment.endsWith(last)) return false;
+  let at = first.length;
+  const end = segment.length - last.length;
+  for (const piece of pieces.slice(1, -1)) {
+    const found = segment.indexOf(piece, at);
+    if (found === -1 || found + piece.length > end) return false;
+    at = found + piece.length;
+  }
+  return true;
+}
+function matches(pattern, path) {
+  const wanted = pattern.split("/");
+  const given = path.split("/");
+  let reach = given.map(() => false);
+  reach.unshift(true);
+  for (const part of wanted) {
+    const next = reach.map(() => false);
+    for (let i = 1; i <= given.length; i++) {
+      if (part === "**") next[i] = reach[i - 1] === true || next[i - 1] === true;
+      else next[i] = reach[i - 1] === true && segmentMatches(part, given[i - 1] ?? "");
+    }
+    reach = next;
+  }
+  return reach[given.length] === true;
+}
+var SENSITIVE = [
+  [/^\.github\//, "GitHub configuration"],
+  [/^(docs\/)?codeowners$/, "code ownership"],
+  [/(^|\/)\.(claude|codex|cursor|gemini|agents?|claude-plugin)\//, "agent configuration"],
+  [/(^|\/)(agents|claude|gemini)\.md$/, "agent instructions"],
+  [/^\.(gitmodules|gitattributes|coderabbit\.ya?ml)$/, "repository configuration"],
+  [/(^|\/)\.(npmrc|yarnrc|yarnrc\.yml|netrc|pypirc)$/, "package registry credentials"],
+  [/(^|\/)\.env(\.|$)/, "environment and secrets"],
+  [/^\.(husky|githooks)\//, "git hooks"]
+];
+function sensitiveReason(path) {
+  const lower = path.toLowerCase();
+  return SENSITIVE.find(([pattern]) => pattern.test(lower))?.[1] ?? null;
+}
+
+// src/lib/scopepolicy.ts
+import { createHash as createHash3 } from "node:crypto";
+var MAX_RULES = 100;
+var MAX_REASON = 200;
+var MAX_COMMENT_PAGES = 10;
+var MARKER2 = "<!-- cutwater:scope-approval:v1 -->";
+var DIGEST = /^[0-9a-f]{64}$/;
+var FENCE = "```";
+var isObject2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function ruleProblems(value, name, key) {
+  if (!Array.isArray(value) || value.length > MAX_RULES)
+    return [`${name} must be a list of at most ${MAX_RULES} rules`];
+  return value.flatMap((rule, index) => {
+    const at = `${name}[${index}]`;
+    if (!isObject2(rule) || Object.keys(rule).some((k) => k !== key && k !== "reason"))
+      return [`${at} must hold only ${key} and reason`];
+    const problems = [];
+    const text = rule[key];
+    const problem = typeof text !== "string" ? "must be text" : key === "path" && text.includes("*") ? "must be an exact path" : key === "path" ? pathProblem(text) : patternProblem(text);
+    if (problem !== null) problems.push(`${at}.${key} ${problem}`);
+    if (typeof rule.reason !== "string" || rule.reason.trim() === "" || rule.reason.length > MAX_REASON || /[\p{Cc}\p{Cf}`]/u.test(rule.reason))
+      problems.push(`${at}.reason must be one plain line of at most ${MAX_REASON} characters`);
+    return problems;
+  });
+}
+function policyProblems(value) {
+  if (!isObject2(value)) return ["the policy must be an object"];
+  const known = ["schemaVersion", "repo", "issue", "revision", "allow"];
+  known.push("sensitiveExceptions", "parentRevisionDigest");
+  const problems = Object.keys(value).filter((key) => !known.includes(key)).map((key) => `unknown property "${key}"`);
+  if (value.schemaVersion !== 1) problems.push("schemaVersion must be 1");
+  if (typeof value.repo !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(value.repo))
+    problems.push("repo must be owner/name");
+  for (const key of ["issue", "revision"])
+    if (!Number.isSafeInteger(value[key]) || value[key] < 1)
+      problems.push(`${key} must be a positive integer`);
+  problems.push(...ruleProblems(value.allow, "allow", "pattern"));
+  problems.push(...ruleProblems(value.sensitiveExceptions, "sensitiveExceptions", "path"));
+  if (Array.isArray(value.allow) && Array.isArray(value.sensitiveExceptions) && value.allow.length + value.sensitiveExceptions.length === 0)
+    problems.push("the policy allows nothing");
+  const parent = value.parentRevisionDigest;
+  if (value.revision === 1 ? parent !== null : typeof parent !== "string" || !DIGEST.test(parent))
+    problems.push("parentRevisionDigest must be null for revision 1 and a digest after that");
+  return problems;
+}
+function canonicalPolicy(policy) {
+  const sorted = (rules, key) => [...new Map(rules.map((rule) => [key(rule), rule])).entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, rule]) => rule);
+  return JSON.stringify({
+    schemaVersion: 1,
+    repo: policy.repo.toLowerCase(),
+    issue: policy.issue,
+    revision: policy.revision,
+    allow: sorted(policy.allow, (rule) => rule.pattern).map(({ pattern, reason: reason2 }) => ({
+      pattern,
+      reason: reason2
+    })),
+    sensitiveExceptions: sorted(policy.sensitiveExceptions, (rule) => rule.path).map(
+      ({ path, reason: reason2 }) => ({ path, reason: reason2 })
+    ),
+    parentRevisionDigest: policy.parentRevisionDigest
+  });
+}
+var policyDigest = (policy) => createHash3("sha256").update(canonicalPolicy(policy), "utf8").digest("hex");
+function approvalComment(given) {
+  const policy = JSON.parse(canonicalPolicy(given));
+  const digest = policyDigest(policy);
+  const line = (text, reason2) => `- \`${text}\`: ${reason2}`;
+  return [
+    MARKER2,
+    `### Approved file scope for #${policy.issue}, revision ${policy.revision}`,
+    "",
+    ...policy.allow.map((rule) => line(rule.pattern, rule.reason)),
+    ...policy.sensitiveExceptions.length > 0 ? [
+      "",
+      "**Sensitive files, approved one by one:**",
+      "",
+      ...policy.sensitiveExceptions.map((rule) => line(rule.path, rule.reason))
+    ] : [],
+    "",
+    `Policy SHA-256: ${digest}`,
+    "",
+    `${FENCE}json`,
+    canonicalPolicy(policy),
+    FENCE,
+    ""
+  ].join("\n");
+}
+function parseApproval(body) {
+  const text = body.replace(/\r\n/g, "\n");
+  if (text.length > 1e5) return "the comment is too long";
+  const digests = [...text.matchAll(/^Policy SHA-256: (\S+)$/gm)];
+  const blocks = [...text.matchAll(/^```json\n([^\n]*)\n```$/gm)];
+  if (digests.length !== 1 || blocks.length !== 1) return "it does not have the exact format";
+  let value;
+  try {
+    value = JSON.parse(blocks[0]?.[1] ?? "");
+  } catch {
+    return "its policy is not valid JSON";
+  }
+  const problems = policyProblems(value);
+  if (problems.length > 0) return problems.join("; ");
+  const policy = value;
+  if (policyDigest(policy) !== digests[0]?.[1]) return "its digest does not match its policy";
+  if (approvalComment(policy).trim() !== text.trim()) return "its text and its policy differ";
+  return policy;
+}
+function resolveApprovals(comments, approvers, repo, issue) {
+  const state = { chain: [], conflict: null, ignored: [] };
+  const conflict = (why) => ({ ...state, chain: [], conflict: why });
+  const found = /* @__PURE__ */ new Map();
+  for (const comment of comments) {
+    if (!(comment.body ?? "").includes("cutwater:scope-approval")) continue;
+    const approver = approvers.find((entry) => entry.id === comment.user?.id);
+    if (approver === void 0 || comment.user?.type !== "User" || comment.performed_via_github_app) {
+      state.ignored.push(`comment ${comment.id} by @${comment.user?.login ?? "ghost"}`);
+      continue;
+    }
+    if (!(comment.body ?? "").trimStart().startsWith(MARKER2)) continue;
+    if (comment.updated_at !== comment.created_at)
+      return conflict(`comment ${comment.id} was edited after it was posted; post a new one`);
+    const policy = parseApproval(comment.body ?? "");
+    if (typeof policy === "string") return conflict(`comment ${comment.id}: ${policy}`);
+    if (policy.repo !== repo.toLowerCase() || policy.issue !== issue)
+      return conflict(`comment ${comment.id} is for ${policy.repo}#${policy.issue}`);
+    const digest = policyDigest(policy);
+    const other = found.get(policy.revision);
+    if (other !== void 0 && other.digest !== digest)
+      return conflict(`revision ${policy.revision} was approved twice with different content`);
+    if (other === void 0)
+      found.set(policy.revision, { policy, digest, commentId: comment.id, approver });
+  }
+  const chain = [...found.values()].sort((a, b) => a.policy.revision - b.policy.revision);
+  for (const [index, approval] of chain.entries()) {
+    if (approval.policy.revision !== index + 1)
+      return conflict(`the approval of revision ${index + 1} is missing`);
+    if (approval.policy.parentRevisionDigest !== (chain[index - 1]?.digest ?? null))
+      return conflict(`revision ${index + 1} does not follow the approved revision before it`);
+  }
+  return { ...state, chain };
+}
+async function trustedApprovers(ctx, repo) {
+  let file;
+  try {
+    file = await ghJson(ctx, ["api", `repos/${repo}/contents/${MANIFEST_PATH}`]);
+  } catch (error) {
+    if (error instanceof CutwaterError && error.code === "NOT_FOUND") return null;
+    throw error;
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
+  } catch {
+    throw new CutwaterError(
+      "VALIDATION",
+      `${MANIFEST_PATH} on the default branch is not valid JSON`
+    );
+  }
+  if (validateManifest(manifest).length > 0)
+    throw new CutwaterError("VALIDATION", `${MANIFEST_PATH} on the default branch is not valid`);
+  return manifest.scopeGuard?.approvers ?? null;
+}
+async function loadApprovals(ctx, repo, issue, approvers) {
+  const comments = [];
+  for (let page = 1; ; page++) {
+    const batch = await ghJson(ctx, [
+      ...["api", `repos/${repo}/issues/${issue}/comments?per_page=100&page=${page}`]
+    ]);
+    comments.push(...batch);
+    if (batch.length < 100) break;
+    if (page === MAX_COMMENT_PAGES)
+      throw new CutwaterError("REMOTE", `#${issue} has too many comments to read all approvals`);
+  }
+  return resolveApprovals(comments, approvers, repo, issue);
+}
+function proposePolicy(input, repo, issue, current) {
+  const given = isObject2(input) ? input : {};
+  const policy = {
+    schemaVersion: 1,
+    repo: repo.toLowerCase(),
+    issue,
+    revision: (current?.policy.revision ?? 0) + 1,
+    allow: given.allow ?? [],
+    sensitiveExceptions: given.sensitiveExceptions ?? [],
+    parentRevisionDigest: current?.digest ?? null
+  };
+  const problems = policyProblems(policy);
+  for (const key of Object.keys(given))
+    if (key !== "allow" && key !== "sensitiveExceptions")
+      problems.push(`unknown property "${key}"`);
+  if (problems.length === 0)
+    for (const { pattern } of policy.allow) {
+      const why = pattern.includes("*") ? null : sensitiveReason(pattern);
+      if (why !== null)
+        problems.push(`${pattern} is sensitive (${why}): list it in sensitiveExceptions`);
+    }
+  if (problems.length > 0)
+    throw new CutwaterError("VALIDATION", `The proposed scope is invalid: ${problems.join("; ")}`);
+  return JSON.parse(canonicalPolicy(policy));
+}
+
+// src/lib/scopecheck.ts
+var SCOPE_EXIT = {
+  PASS: EXIT.OK,
+  UNDECLARED: EXIT.NEEDS_CONFIRMATION,
+  PENDING_APPROVAL: EXIT.NEEDS_CONFIRMATION,
+  BLOCKED: EXIT.CONFLICT,
+  STALE: EXIT.CONFLICT,
+  UNKNOWN: EXIT.REMOTE,
+  UNSUPPORTED: EXIT.AUTH
+};
+function judgePath(change, policy) {
+  const answer = (allowed, rule2, reason2) => ({
+    ...change,
+    ...{ allowed, rule: rule2, reason: reason2 }
+  });
+  let rule = null;
+  for (const path of [change.previousPath, change.path]) {
+    if (path === void 0) continue;
+    const problem = pathProblem(path);
+    if (problem !== null) return answer(false, null, `${JSON.stringify(path)} ${problem}`);
+    const exact = policy.sensitiveExceptions.find((entry) => entry.path === path);
+    if (exact !== void 0) {
+      rule = exact.path;
+      continue;
+    }
+    const why = sensitiveReason(path) ?? (change.kind === "regular" ? null : `it is a ${change.kind}`);
+    if (why !== null)
+      return answer(false, null, `${path} is sensitive (${why}) and needs its own approval`);
+    const match = policy.allow.find((entry) => matches(entry.pattern, path));
+    if (match === void 0) return answer(false, null, `${path} is outside the approved scope`);
+    rule = match.pattern;
+  }
+  if (change.operation === "unknown") return answer(false, rule, "git reports an unknown change");
+  return answer(true, rule, "approved");
+}
+function judgeScope(target, changes, approvals2, proposedDigest = null) {
+  const current = approvals2.chain.at(-1) ?? null;
+  const paths = changes.changed.map(
+    (change) => judgePath(change, current?.policy ?? { allow: [], sensitiveExceptions: [] })
+  );
+  const answer = (verdict, nextAction) => ({
+    schemaVersion: 1,
+    verdict,
+    ...target,
+    baseSha: changes.base,
+    headSha: changes.head,
+    revision: current?.policy.revision ?? null,
+    policySha256: current?.digest ?? null,
+    approvalCommentId: current?.commentId ?? null,
+    complete: changes.incomplete === null,
+    paths,
+    notes: approvals2.ignored.map(
+      (entry) => `Ignored an approval that does not count: ${entry} is not an approver`
+    ),
+    nextAction
+  });
+  if (approvals2.conflict !== null)
+    return answer("UNKNOWN", `The approvals cannot be trusted: ${approvals2.conflict}.`);
+  if (changes.incomplete !== null)
+    return answer("UNKNOWN", `Not every changed file is known: ${changes.incomplete}.`);
+  if (proposedDigest !== null && proposedDigest !== current?.digest)
+    return answer("PENDING_APPROVAL", "An approver has not posted this proposal yet.");
+  if (current === null)
+    return answer(
+      "UNDECLARED",
+      "No file scope is approved: `cw scope plan`, then ask an approver to post it."
+    );
+  if (paths.some((path) => !path.allowed))
+    return answer(
+      "BLOCKED",
+      "Take the blocked changes out, propose a wider scope with `cw scope plan`, or move them to a new issue. Nothing was changed."
+    );
+  return answer(
+    "PASS",
+    "Every changed file is in the approved scope. This says nothing about what changed inside them."
+  );
+}
+var unanswered = (target, verdict, nextAction) => ({
+  ...judgeScope(
+    target,
+    { changed: [], base: null, head: null, incomplete: null },
+    { chain: [], conflict: null, ignored: [] }
+  ),
+  ...{ verdict, nextAction, complete: false }
+});
+async function approversOrExplain(ctx, repo) {
+  const approvers = await trustedApprovers(ctx, repo);
+  return approvers === null || approvers.length === 0 ? "The default branch names no scope approvers: run `cw scope setup --approver <login>` and merge that change." : approvers;
+}
+async function checkLocal(ctx, repo, issue, defaultBranch, proposedDigest) {
+  const target = { repo, issue, pr: null, enforcement: "local" };
+  const approvers = await approversOrExplain(ctx, repo);
+  if (typeof approvers === "string") return unanswered(target, "UNSUPPORTED", approvers);
+  const approvals2 = await loadApprovals(ctx, repo, issue, approvers);
+  return judgeScope(target, await localChanges(ctx, defaultBranch), approvals2, proposedDigest);
+}
+var PULL_OPERATIONS = {
+  added: "add",
+  modified: "modify",
+  changed: "modify",
+  removed: "delete",
+  renamed: "rename",
+  copied: "copy"
+};
+var MAX_PULL_FILES = 3e3;
+async function pullChanges(ctx, repo, pr, pull) {
+  const refs = { base: pull.base.sha, head: pull.head.sha };
+  const incomplete = (why) => ({ changed: [], ...refs, incomplete: why });
+  if (pull.changed_files >= MAX_PULL_FILES)
+    return incomplete(`GitHub lists only the first ${MAX_PULL_FILES} files`);
+  const files = [];
+  for (let page = 1; files.length < pull.changed_files; page++) {
+    const batch = await ghJson(ctx, [
+      ...["api", `repos/${repo}/pulls/${pr}/files?per_page=100&page=${page}`]
+    ]);
+    if (batch.length === 0) break;
+    files.push(...batch);
+  }
+  if (files.length !== pull.changed_files)
+    return incomplete(`GitHub listed ${files.length} of ${pull.changed_files} files`);
+  const modes = /* @__PURE__ */ new Map();
+  for (const sha2 of [refs.base, refs.head]) {
+    const tree = await ghJson(ctx, [
+      ...["api", `repos/${repo}/git/trees/${sha2}?recursive=1`]
+    ]);
+    if (tree.truncated) return incomplete("the repository is too large to read its file modes");
+    for (const entry of tree.tree)
+      modes.set(entry.path, [...modes.get(entry.path) ?? [], entry.mode]);
+  }
+  const changed = files.map((file) => {
+    const both = [file.filename, file.previous_filename ?? file.filename];
+    return {
+      path: file.filename,
+      operation: PULL_OPERATIONS[file.status] ?? "unknown",
+      kind: kindOf(...both.flatMap((path) => modes.get(path) ?? [])),
+      ...file.previous_filename === void 0 ? {} : { previousPath: file.previous_filename }
+    };
+  });
+  return { changed, ...refs, incomplete: null };
+}
+function issueOfBranch(ref) {
+  const match = /^[^/]+\/[a-z]+\/([1-9]\d*)-/.exec(ref);
+  return match ? Number(match[1]) : null;
+}
+async function checkPull(ctx, repo, pr, givenIssue) {
+  const read = () => ghJson(ctx, ["api", `repos/${repo}/pulls/${pr}`]);
+  const pull = await read();
+  const issue = givenIssue ?? issueOfBranch(pull.head.ref);
+  const target = { repo, issue, pr, enforcement: "advisory" };
+  if (issue === null)
+    return unanswered(target, "UNDECLARED", "The branch names no issue; pass --issue N.");
+  const approvers = await approversOrExplain(ctx, repo);
+  if (typeof approvers === "string") return unanswered(target, "UNSUPPORTED", approvers);
+  const approvals2 = await loadApprovals(ctx, repo, issue, approvers);
+  const result = judgeScope(target, await pullChanges(ctx, repo, pr, pull), approvals2);
+  const [after, again] = [await read(), await loadApprovals(ctx, repo, issue, approvers)];
+  const moved = after.head.sha !== pull.head.sha || after.base.sha !== pull.base.sha || again.conflict !== approvals2.conflict || again.chain.at(-1)?.digest !== approvals2.chain.at(-1)?.digest;
+  return moved ? {
+    ...result,
+    verdict: "STALE",
+    nextAction: "The PR or its approval changed during the check; run it again."
+  } : result;
+}
+async function orUnknown(target, check) {
+  try {
+    return await check();
+  } catch (error) {
+    if (!(error instanceof CutwaterError) || error.code === "USAGE" || error.code === "AUTH")
+      throw error;
+    return unanswered(target, "UNKNOWN", `${error.message}. ${error.remediation}`);
+  }
+}
+
 // src/cli.ts
 var BOOLEANS = /* @__PURE__ */ new Set([
   "include-untrusted",
   "force-new",
   "label-changed",
   "record",
+  "strict",
   "json",
   "dry-run",
   "offline",
@@ -6054,6 +6582,14 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  scope setup --approver LOGIN      name a person who may approve file scopes
+  scope plan --issue N --data FILE --out FILE
+                                    propose the files an issue may change
+  scope approval-message --plan FILE --out FILE
+                                    the comment an approver posts by hand
+  scope status --issue N            the approved scope of an issue
+  scope check --issue N             compare local changes with the approved scope
+  scope pr-check --pr N [--issue N] compare a pull request with it (advisory)
   merge-guard plan|ensure --human LOGIN [--yes merge-guard]
                                     let only this person update the default branch
   merge-guard status                live state, judged as the agent
@@ -6429,6 +6965,159 @@ async function cmdRuleset(env, sub) {
 $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome2.id ? ` (#${outcome2.id})` : ""}`
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+async function cmdScope(env, sub) {
+  if (sub === void 0 || !["setup", "plan", "approval-message", "status", "check", "pr-check"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: scope setup --approver LOGIN | scope plan --issue N --data FILE --out FILE | scope approval-message --plan FILE --out FILE | scope status --issue N | scope check --issue N [--plan FILE] | scope pr-check --pr N [--issue N]"
+    );
+  if (sub === "approval-message") {
+    const policy = readJsonFile(requireFlag(env.args, "plan"));
+    const problems = policyProblems(policy);
+    if (problems.length > 0)
+      throw new CutwaterError("VALIDATION", `The plan is invalid: ${problems.join("; ")}`);
+    const message = approvalComment(policy);
+    const target = requireFlag(env.args, "out");
+    writeFileSync2(target, message);
+    const { issue: issue2 } = policy;
+    print(
+      env.out,
+      { message, out: target },
+      () => [
+        `📝 Wrote ${target}. An approver must read it and post it unchanged on #${issue2}, from their own account.`,
+        "   Never post it for them: a comment by the agent's account does not count."
+      ].join("\n")
+    );
+    return EXIT.OK;
+  }
+  await requireAuth(env);
+  const { repo: found } = await pinned(env, { requireRepo: true });
+  const repo = found;
+  if (sub === "setup") {
+    const login = requireFlag(env.args, "approver");
+    const { manifest } = readManifest(env.root);
+    if (manifest === null)
+      throw new CutwaterError("USAGE", "The scope guard needs a valid manifest; run setup first");
+    const person = await ghJson(env.ctx, [
+      ...["api", `users/${login}`]
+    ]);
+    if (person.type !== "User")
+      throw new CutwaterError("VALIDATION", `${login} is not a person's account`);
+    const known = (manifest.scopeGuard?.approvers ?? []).filter((entry) => entry.id !== person.id);
+    const approvers = [...known, { login: person.login, id: person.id }].sort(
+      (a, b) => a.id - b.id
+    );
+    const next = withApprovers(manifest, approvers, now());
+    if (next !== manifest && !env.ctx.dryRun)
+      writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next));
+    print(
+      env.out,
+      { approvers },
+      () => [
+        `✅ May approve a file scope: ${approvers.map((entry) => `@${entry.login}`).join(", ")}`,
+        "   It counts once this manifest is merged into the default branch."
+      ].join("\n")
+    );
+    return EXIT.OK;
+  }
+  const strict = boolFlag(env.args, "strict");
+  const viewer = await viewerLogin(env.ctx);
+  const issue = intFlag(env.args, "issue");
+  if (sub === "plan" || sub === "status") {
+    if (issue === null) throw new CutwaterError("USAGE", `scope ${sub} needs --issue N`);
+    const approvers = await trustedApprovers(env.ctx, repo) ?? [];
+    const approvals2 = await loadApprovals(env.ctx, repo, issue, approvers);
+    const current = approvals2.chain.at(-1) ?? null;
+    if (sub === "status") {
+      const names = approvers.map((entry) => `@${entry.login}`).join(", ");
+      print(
+        env.out,
+        { approvers, ...approvals2, enforcement: "advisory" },
+        () => [
+          `🧭 File scope of #${issue}: ${approvals2.conflict ? `not usable: ${approvals2.conflict}` : current ? `revision ${current.policy.revision}, approved by @${current.approver.login} (comment ${current.commentId})` : "none approved"}`,
+          ...(current?.policy.allow ?? []).map((rule) => `   ${rule.pattern}: ${rule.reason}`),
+          ...(current?.policy.sensitiveExceptions ?? []).map(
+            (rule) => `   ${rule.path} (sensitive): ${rule.reason}`
+          ),
+          `   Approvers: ${names || "none on the default branch; run `cw scope setup --approver <login>`"}`,
+          "   Level: advisory. GitHub does not block a merge because of it.",
+          ...approvals2.ignored.map((entry) => `   ⚠️  Ignored: ${entry} is not an approver`)
+        ].join("\n")
+      );
+      return approvals2.conflict ? EXIT.CONFLICT : EXIT.OK;
+    }
+    if (approvals2.conflict) throw new CutwaterError("CONFLICT", approvals2.conflict);
+    const input = readJsonFile(requireFlag(env.args, "data"));
+    const policy = proposePolicy(input, repo, issue, current);
+    const target = requireFlag(env.args, "out");
+    writeFileSync2(target, `${JSON.stringify(policy, null, 2)}
+`);
+    const rules = (from) => [
+      ...(from?.allow ?? []).map((rule) => rule.pattern),
+      ...(from?.sensitiveExceptions ?? []).map((rule) => `${rule.path} (sensitive)`)
+    ];
+    const [before, after] = [rules(current?.policy), rules(policy)];
+    const added = after.filter((rule) => !before.includes(rule));
+    const removed = before.filter((rule) => !after.includes(rule));
+    print(
+      env.out,
+      { policy, digest: policyDigest(policy), added, removed, out: target },
+      () => [
+        `📝 Proposed file scope for #${issue}, revision ${policy.revision} (not approved)`,
+        ...added.map((rule) => `   + ${rule}`),
+        ...removed.map((rule) => `   - ${rule}`),
+        `   Next: cw scope approval-message --plan ${target} --out <file>`
+      ].join("\n")
+    );
+    return EXIT.OK;
+  }
+  let result;
+  if (sub === "check") {
+    if (issue === null) throw new CutwaterError("USAGE", "scope check needs --issue N");
+    const plan = stringFlag(env.args, "plan");
+    const proposal = plan === null ? null : readJsonFile(plan);
+    if (proposal !== null && policyProblems(proposal).length > 0)
+      throw new CutwaterError("VALIDATION", "The plan is invalid; make it with `cw scope plan`");
+    const digest = proposal === null ? null : policyDigest(proposal);
+    result = await orUnknown({ repo, issue, pr: null, enforcement: "local" }, async () => {
+      const branch = (await repoView(env.ctx, repo))?.defaultBranch;
+      if (!branch) throw new CutwaterError("NOT_FOUND", "The default branch is unknown");
+      return checkLocal(env.ctx, repo, issue, branch, digest);
+    });
+  } else {
+    const pr = intFlag(env.args, "pr");
+    if (pr === null) throw new CutwaterError("USAGE", "scope pr-check needs --pr N");
+    result = await orUnknown(
+      { repo, issue, pr, enforcement: "advisory" },
+      () => checkPull(env.ctx, repo, pr, issue)
+    );
+  }
+  const approver = result.approvalCommentId === null ? null : viewer;
+  if (approver !== null && !isBotLogin(viewer))
+    result.notes.push(
+      `This session is signed in as @${viewer}, a person's account. If that person is an approver, the approval is not independent of the agent.`
+    );
+  if (strict)
+    result = {
+      ...result,
+      verdict: "UNSUPPORTED",
+      nextAction: `Strict mode needs a verifier outside the agent's control and a required check; neither exists yet. Without --strict the verdict is ${result.verdict}.`
+    };
+  print(env.out, result, () => humanScope(result));
+  return SCOPE_EXIT[result.verdict];
+}
+function humanScope(result) {
+  const allowed = result.paths.filter((path) => path.allowed).length;
+  const name = (path) => JSON.stringify(path.previousPath ? `${path.previousPath} → ${path.path}` : path.path);
+  return [
+    `${result.verdict === "PASS" ? "✅" : "🔒"} Scope check (${result.enforcement}): ${result.verdict}`,
+    ...result.revision === null ? [] : [`   Approved: revision ${result.revision}`],
+    `   Changed: ${result.paths.length} files, ${allowed} in scope`,
+    ...result.paths.filter((path) => !path.allowed).map((path) => `   ✗ ${name(path)} (${path.operation}): ${path.reason}`),
+    ...result.notes.map((note) => `   ⚠️  ${note}`),
+    `   ${result.nextAction}`
+  ].join("\n");
 }
 async function cmdMergeGuard(env, sub) {
   if (sub === void 0 || !["plan", "ensure", "status", "record-denial"].includes(sub))
@@ -7132,6 +7821,8 @@ async function run2(argv) {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "scope":
+      return cmdScope(env, sub);
     case "merge-guard":
       return cmdMergeGuard(env, sub);
     case "project":

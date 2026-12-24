@@ -242,6 +242,9 @@ const GIT_ALLOWED = new Set([
   "branch",
   "config",
   "check-attr",
+  "diff",
+  "ls-files",
+  "merge-base",
 ]);
 /** Repository-relative API paths cutwater may write to. */
 const API_WRITE_PATHS = [
@@ -326,6 +329,14 @@ export function assertAllowed(
     }
     if (sub === "remote" && !["get-url", "-v"].includes(args[1] ?? "-v")) {
       throw forbidden("cutwater only reads git remotes");
+    }
+    // Repository config can name external programs for diffs, so they are always switched off.
+    if (
+      sub === "diff" &&
+      (!["--raw", "--no-ext-diff", "--no-textconv"].every((flag) => args.includes(flag)) ||
+        args.some((arg) => arg.startsWith("--output")))
+    ) {
+      throw forbidden("cutwater reads only raw diffs, without external diff programs");
     }
     if (
       sub === "branch" &&

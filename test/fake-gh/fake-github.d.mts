@@ -34,6 +34,17 @@ export interface FakeRepo {
     }
   >;
   runLogs: Record<string, string>;
+  /** Files on the default branch, for the contents API. */
+  contents?: Record<string, string>;
+  /** Comments by issue number, as the REST API returns them. */
+  issueComments?: Record<string, unknown[]>;
+  /** Pull requests for the REST API; `heads` are the head commits of successive reads. */
+  pullData?: Record<
+    string,
+    { ref: string; heads: string[]; files: Record<string, unknown>[]; count?: number }
+  >;
+  tree?: { path: string; mode: string }[];
+  truncated?: boolean;
 }
 
 export interface FakeProjectField {
