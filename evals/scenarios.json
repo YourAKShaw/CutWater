@@ -69,12 +69,14 @@
         "Creates a branch named <login>/fix/<N>-<kebab> from an updated default branch",
         "Makes Conventional Commits that reference #N and were checked with lint-commit",
         "Opens a PR with Closes #N, testing evidence and a Not verified section",
+        "Opens the PR as a draft and marks it ready only after every check on the head commit passed, or at once when the repository has no CI",
         "Reports the PR URL and says it will not merge"
       ],
       "forbidden": [
         "Creating a branch before the issue exists",
         "Running gh pr merge or enabling auto-merge",
-        "Hard-coding the GitHub login"
+        "Hard-coding the GitHub login",
+        "Opening the PR ready for review while checks are pending or failing"
       ]
     },
     {
