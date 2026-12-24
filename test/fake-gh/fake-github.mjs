@@ -5,6 +5,7 @@
 // through gh. Used directly by unit tests and through test/fake-gh/bin/gh
 // by integration tests. Unsupported commands fail loudly (exit 2).
 import { execFileSync } from "node:child_process";
+import { handleProject } from "./projects.mjs";
 
 export function newState(overrides = {}) {
   return {
@@ -12,6 +13,7 @@ export function newState(overrides = {}) {
     authenticated: true,
     scopes: ["gist", "read:org", "repo", "workflow"],
     repos: {},
+    projects: {},
     orgDotGithub: {},
     failures: [],
     nextId: 100,
@@ -75,7 +77,9 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
   const injected = lossApplied
     ? undefined
     : state.failures.find((f) => verb.startsWith(f.match) && f.times > 0);
-  if (injected) {
+  // `skip` lets matching calls through first, so a test can fail the third one.
+  if (injected && (injected.skip ?? 0) > 0) injected.skip--;
+  else if (injected) {
     injected.times--;
     return fail(injected.stderr);
   }
@@ -114,7 +118,18 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
         return fail(
           "error: your authentication token is missing required scopes [read:project]\nTo request it, run:  gh auth refresh -s read:project",
         );
-      return json({ projectsV2: { Nodes: repo.linkedProjects ?? [] } });
+      // Boards linked with `gh project link`, plus any a test seeded directly.
+      const linked = Object.entries(state.projects ?? {}).flatMap(([owner, list]) =>
+        list
+          .filter((p) => p.linkedRepos.includes(name))
+          .map((p) => ({
+            number: p.number,
+            title: p.title,
+            closed: p.closed,
+            owner: { login: owner },
+          })),
+      );
+      return json({ projectsV2: { Nodes: [...(repo.linkedProjects ?? []), ...linked] } });
     }
     return json({
       nameWithOwner: name,
@@ -125,7 +140,7 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
       isInOrganization: Boolean(repo.isInOrganization),
     });
   }
-  if (verb === "project list") return json({ projects: [], totalCount: 0 });
+  if (args[0] === "project") return handleProject(state, args);
   if (verb === "repo create") {
     const name = args[2];
     if (state.repos[name])
