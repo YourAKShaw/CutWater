@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `cw audit` checks the chosen GitHub Project live as item A18: that it exists, is open and linked, and has every recorded field and option ([#15](https://github.com/YourAKShaw/CutWater/issues/15)).
 - `cw project ensure` creates or adopts the planned GitHub Project, links it, adds the fields and options, verifies everything live and records it in the manifest. It is gated, can be resumed after a failure and never makes a second board ([#14](https://github.com/YourAKShaw/CutWater/issues/14)).
 - `cw plan` previews the GitHub Project: what would be created, adopted, linked or added, and what conflicts. It works without the `project` scope and then says what is missing ([#13](https://github.com/YourAKShaw/CutWater/issues/13)).
 - The interview asks once for an external tracker (`none`, `entalpa`, `jira` or `linear`) and an optional project key. The manifest records it, and `cw lint-title`, `cw issue create` and the Issue title workflow check ticket keys against it ([#27](https://github.com/YourAKShaw/CutWater/issues/27)).
