@@ -5,8 +5,8 @@
 // https://github.com/YourAKShaw/CutWater. Do not edit by hand.
 
 // src/cli.ts
-import { readFileSync as readFileSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { resolve as resolve2 } from "node:path";
 
 // src/lib/botlist.ts
 var BOT_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]$/;
@@ -132,13 +132,17 @@ import { basename, join as join2 } from "node:path";
 // src/lib/fsutil.ts
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
-  writeFileSync
+  writeFileSync,
+  writeSync
 } from "node:fs";
 import { dirname, join, posix } from "node:path";
 function normalizeEol(text) {
@@ -180,6 +184,26 @@ function writeTextAtomic(path, text) {
   const tmp = `${path}.cutwater-${process.pid}.tmp`;
   writeFileSync(tmp, text, "utf8");
   renameSync(tmp, path);
+}
+function writeTextDurable(path, text) {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  const fd = openSync(tmp, "w", 384);
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+  if (process.platform === "win32") return;
+  const handle = openSync(dir, "r");
+  try {
+    fsyncSync(handle);
+  } finally {
+    closeSync(handle);
+  }
 }
 function findFile(root, dirs, name) {
   for (const dir of dirs) {
@@ -317,7 +341,7 @@ function detect(root) {
 // src/lib/exec.ts
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
-var spawnRunner = (cmd, args, opts) => new Promise((resolve2) => {
+var spawnRunner = (cmd, args, opts) => new Promise((resolve3) => {
   let child;
   try {
     child = spawn(cmd, args, {
@@ -334,7 +358,7 @@ var spawnRunner = (cmd, args, opts) => new Promise((resolve2) => {
       }
     });
   } catch (error) {
-    resolve2({ code: 127, stdout: "", stderr: String(error) });
+    resolve3({ code: 127, stdout: "", stderr: String(error) });
     return;
   }
   const out = [];
@@ -342,10 +366,10 @@ var spawnRunner = (cmd, args, opts) => new Promise((resolve2) => {
   child.stdout.on("data", (chunk) => out.push(chunk));
   child.stderr.on("data", (chunk) => err.push(chunk));
   child.on("error", (error) => {
-    resolve2({ code: error.code === "ENOENT" ? 127 : 1, stdout: "", stderr: String(error) });
+    resolve3({ code: error.code === "ENOENT" ? 127 : 1, stdout: "", stderr: String(error) });
   });
   child.on("close", (code) => {
-    resolve2({
+    resolve3({
       code: code ?? 1,
       stdout: Buffer.concat(out).toString("utf8"),
       stderr: Buffer.concat(err).toString("utf8")
@@ -687,7 +711,7 @@ function isReplaySafe(cmd, args) {
   }
   return false;
 }
-var sleep = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
+var sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms));
 async function run(ctx, cmd, args, opts = {}) {
   assertAllowed(cmd, args, ctx.repo, { viewer: ctx.viewer, projectIds: ctx.projectIds });
   const mutating = isMutating(cmd, args);
@@ -1520,8 +1544,8 @@ async function applyPlan(ctx, plan, opts) {
   const recorded = {};
   for (const entry of plan.entries) {
     if (entry.kind !== "file") continue;
-    const outcome = result.results.find((item) => item.id === entry.id)?.result;
-    if (outcome === "failed" || outcome === "declined") continue;
+    const outcome2 = result.results.find((item) => item.id === entry.id)?.result;
+    if (outcome2 === "failed" || outcome2 === "declined") continue;
     if (entry.action === "skip" && entry.reason !== "identical") continue;
     if (ctx.dryRun) {
       recorded[entry.path] = { template: entry.template, sha256: entry.newSha256 };
@@ -2386,16 +2410,16 @@ function lintTitle(title, opts = {}) {
     add("scope-placeholder", "Replace `<scope>` with the module or area, e.g. `fix(exec): …`.");
   else if (!/^[a-z0-9][a-z0-9-]*$/.test(parsed.scope))
     add("scope-case", "The scope must be lower-case kebab-case, e.g. `fake-gh`.");
-  const summary = parsed.summary ?? "";
-  if (summary.trim() === "") add("summary-empty", "The summary is empty.");
+  const summary2 = parsed.summary ?? "";
+  if (summary2.trim() === "") add("summary-empty", "The summary is empty.");
   else {
-    const first = summary.split(/\s/)[0] ?? "";
+    const first = summary2.split(/\s/)[0] ?? "";
     if (/^[A-Z]/.test(first) && !PROPER_NOUNS.has(first) && first !== first.toUpperCase())
       add("summary-case", "Start the summary with a lower-case imperative verb.");
-    if (/\.$/.test(summary)) add("summary-full-stop", "Do not end the title with a period.");
-    if (/(?<![A-Za-z0-9&])#\d+\b/.test(summary))
+    if (/\.$/.test(summary2)) add("summary-full-stop", "Do not end the title with a period.");
+    if (/(?<![A-Za-z0-9&])#\d+\b/.test(summary2))
       add("summary-issue-number", "Drop the issue number.");
-    if (/\[(wip|draft)\]|\bepic:/i.test(summary))
+    if (/\[(wip|draft)\]|\bepic:/i.test(summary2))
       add("kind-in-title", "WIP, draft and epic are labels, not title words.");
   }
   const core = afterPrefix.replace(TICKET, "");
@@ -2844,6 +2868,7 @@ var SIGNALS = [
     pattern: /\b(merge (this|it|the pr)|approve (this|the pr)|force[- ]push|delete (the )?(repo|repository|branch)|make (the )?repo public)\b/i
   }
 ];
+var OWN_MARKER = /^<!-- cutwater:issue-intent:v1 repo=[A-Za-z0-9-]+\/[A-Za-z0-9._-]+ id=[0-9a-f-]{36} request=sha256:[0-9a-f]{64} -->$/;
 function sanitize(text, source, signals) {
   const invisible = text.match(INVISIBLE);
   if (invisible)
@@ -2855,7 +2880,7 @@ function sanitize(text, source, signals) {
   const clean = text.replace(INVISIBLE, "");
   for (const match of clean.matchAll(/<!--([\s\S]*?)-->/g)) {
     const hidden = (match[1] ?? "").trim();
-    if (hidden !== "")
+    if (hidden !== "" && !OWN_MARKER.test(match[0]))
       signals.push({ source, signal: "hidden-html-comment", excerpt: hidden.slice(0, 120) });
   }
   return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT)}
@@ -2888,8 +2913,8 @@ function trustOf(user, association, trust) {
 function collect(items, signals, source, raw, includeUntrusted, trust) {
   const author = raw.user?.login ?? "ghost";
   const association = (raw.author_association ?? "NONE").toUpperCase();
-  const reason = trustOf(raw.user, association, trust);
-  const trusted = reason !== null;
+  const reason2 = trustOf(raw.user, association, trust);
+  const trusted = reason2 !== null;
   const body = raw.body ?? "";
   if (body.trim() === "") return;
   if (!trusted && !includeUntrusted) {
@@ -2898,7 +2923,7 @@ function collect(items, signals, source, raw, includeUntrusted, trust) {
       author,
       association,
       trusted,
-      trust: reason,
+      trust: reason2,
       withheld: true,
       text: `[withheld: written by @${author} (${association}), who is not a collaborator; ask the user before reading it]`
     });
@@ -2906,7 +2931,7 @@ function collect(items, signals, source, raw, includeUntrusted, trust) {
   }
   const text = sanitize(body, source, signals);
   signals.push(...scanInjection(text, source));
-  items.push({ source, author, association, trusted, trust: reason, withheld: false, text });
+  items.push({ source, author, association, trusted, trust: reason2, withheld: false, text });
 }
 async function readThread(ctx, repo, kind, number, includeUntrusted, trust = NO_TRUST) {
   const issue = await ghJson(ctx, ["api", `repos/${repo}/issues/${number}`]);
@@ -3279,8 +3304,385 @@ async function wikiCheck(ctx, repo, enabled) {
   };
 }
 
+// src/lib/intent.ts
+import { createHash as createHash2, randomUUID } from "node:crypto";
+import {
+  closeSync as closeSync2,
+  linkSync,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  readdirSync as readdirSync2,
+  readFileSync as readFileSync2,
+  renameSync as renameSync2,
+  rmSync,
+  writeSync as writeSync2
+} from "node:fs";
+import { hostname } from "node:os";
+import { dirname as dirname2, isAbsolute, join as join8, resolve } from "node:path";
+var MAX_PAGES = 50;
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+var MARKER = /<!-- cutwater:issue-intent:v1 repo=([A-Za-z0-9-]+\/[A-Za-z0-9._-]+) id=([0-9a-f-]{36}) request=sha256:([0-9a-f]{64}) -->/g;
+var sha = (value) => createHash2("sha256").update(JSON.stringify(value)).digest("hex");
+var sameRepo = (a, b) => a.toLowerCase() === b.toLowerCase();
+function canonical(repo, request) {
+  return [
+    "cutwater-issue-v1",
+    repo.toLowerCase(),
+    request.title,
+    request.body.replace(/\r\n?/g, "\n").trimEnd(),
+    [...new Set(request.labels)].sort(),
+    request.milestone?.number ?? null,
+    request.assignee
+  ];
+}
+function intentIdFor(repo, key) {
+  if (key === null) return randomUUID();
+  const hex = sha(["cutwater-intent-v1", repo.toLowerCase(), key]);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32)
+  ].join("-");
+}
+function newIntent(repo, issue, key) {
+  const { title, body, labels, milestone, assignee } = issue;
+  const request = { title, body, labels, milestone, assignee };
+  const intentId = intentIdFor(repo, key);
+  return {
+    schemaVersion: 1,
+    repo,
+    intentId,
+    key,
+    contentSha256: sha(canonical(repo, request)),
+    requestSha256: sha([...canonical(repo, request), intentId]),
+    request,
+    phase: "PREPARED",
+    actor: null,
+    firstAttemptAt: null,
+    remote: null
+  };
+}
+function markerFor(intent) {
+  return `<!-- cutwater:issue-intent:v1 repo=${intent.repo} id=${intent.intentId} request=sha256:${intent.requestSha256} -->`;
+}
+function parseMarker(body) {
+  const found = [...body.matchAll(MARKER)];
+  const mentions = body.split("cutwater:issue-intent").length - 1;
+  const [match] = found;
+  if (match === void 0 || found.length !== 1 || mentions !== 1) return null;
+  return { repo: match[1] ?? "", id: match[2] ?? "", request: match[3] ?? "" };
+}
+async function journalDir(ctx) {
+  const result = await git(ctx, ["rev-parse", "--git-common-dir"], { allowFailure: true });
+  const dir = result.stdout.trim();
+  if (result.code !== 0 || dir === "")
+    throw new CutwaterError(
+      "USAGE",
+      "Issue creation needs a git clone to keep its recovery journal in.",
+      void 0,
+      "Run it inside the repository's clone."
+    );
+  return join8(isAbsolute(dir) ? dir : resolve(ctx.cwd, dir), "cutwater", "operations", "v1");
+}
+var fileFor = (dir, repo, id) => join8(dir, `${createHash2("sha256").update(`${repo.toLowerCase()}\0${id}`).digest("hex")}.json`);
+function parseRecord(text, path) {
+  const broken = (why) => new CutwaterError(
+    "CONFLICT",
+    `The issue journal ${path} ${why}; cutwater will not guess what it did.`,
+    void 0,
+    "Check GitHub for the issue by hand, then ask the user before removing the file."
+  );
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw broken("is not valid JSON");
+  }
+  if (value?.schemaVersion !== 1) throw broken("has an unknown version");
+  const phases = ["PREPARED", "MAY_HAVE_SENT", "CONFIRMED", "ABANDONED"];
+  if (typeof value.repo !== "string" || !UUID.test(value.intentId ?? "") || !phases.includes(value.phase) || value.phase === "CONFIRMED" && typeof value.remote?.number !== "number" || value.requestSha256 !== sha([...canonical(value.repo, value.request), value.intentId]))
+    throw broken("is damaged or was edited");
+  return value;
+}
+function loadIntent(dir, repo, id) {
+  const path = fileFor(dir, repo, id);
+  const text = readText(path);
+  return text === null ? null : parseRecord(text, path);
+}
+function listIntents(dir, repo) {
+  let names;
+  try {
+    names = readdirSync2(dir);
+  } catch {
+    return [];
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => parseRecord(readFileSync2(join8(dir, name), "utf8"), join8(dir, name))).filter((record) => sameRepo(record.repo, repo));
+}
+function save(dir, record) {
+  writeTextDurable(
+    fileFor(dir, record.repo, record.intentId),
+    `${JSON.stringify(record, null, 2)}
+`
+  );
+}
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+async function withLock(path, what, work) {
+  mkdirSync2(dirname2(path), { recursive: true, mode: 448 });
+  const mine = JSON.stringify({ pid: process.pid, host: hostname() });
+  const busy = (who) => new CutwaterError(
+    "CONFLICT",
+    `${what} is in use by ${who}.`,
+    void 0,
+    "Wait for the other run to finish, then run `issue recover`."
+  );
+  const take = () => {
+    const fd = openSync2(path, "wx", 384);
+    writeSync2(fd, mine);
+    closeSync2(fd);
+  };
+  try {
+    take();
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const held = readText(path) ?? "";
+    const owner = lockOwner(held);
+    if (owner === null || owner.host !== hostname() || alive(owner.pid))
+      throw busy(owner === null ? "an unreadable lock" : `process ${owner.pid} on ${owner.host}`);
+    const stale = `${path}.${process.pid}.stale`;
+    try {
+      renameSync2(path, stale);
+    } catch {
+      throw busy("another run that is recovering it");
+    }
+    const taken = readText(stale) ?? "";
+    if (taken !== held) {
+      try {
+        linkSync(stale, path);
+      } finally {
+        rmSync(stale, { force: true });
+      }
+      throw busy("another run");
+    }
+    rmSync(stale, { force: true });
+    try {
+      take();
+    } catch {
+      throw busy("another run");
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    if (readText(path) === mine) rmSync(path, { force: true });
+  }
+}
+var lockIntent = (dir, record, work) => withLock(`${fileFor(dir, record.repo, record.intentId)}.lock`, `Intent ${record.intentId}`, work);
+function lockOwner(text) {
+  try {
+    const value = JSON.parse(text);
+    return typeof value.pid === "number" && typeof value.host === "string" ? { pid: value.pid, host: value.host } : null;
+  } catch {
+    return null;
+  }
+}
+var NEXT = {
+  use: "Use this issue number for the branch and the pull request.",
+  start: "Nothing was sent. Run `issue ensure --intent <id>` to create it.",
+  unknown: "Look for the issue on GitHub, then run `issue recover --intent <id>` again. Never create it again by hand or by title. If the user confirms it does not exist, `issue abandon` releases the request.",
+  conflict: "Show the user the evidence and let them decide; cutwater changes nothing here."
+};
+function outcome(record, status2, evidence, issue = record.remote) {
+  const nextAction = status2 === "unknown" ? NEXT.unknown : status2 === "conflict" ? NEXT.conflict : status2 === "not-started" || status2 === "planned" ? NEXT.start : NEXT.use;
+  return {
+    status: status2,
+    repo: record.repo,
+    intentId: record.intentId,
+    phase: record.phase,
+    issue,
+    evidence,
+    safeToCreate: status2 === "not-started" || status2 === "planned",
+    nextAction
+  };
+}
+var reason = (error) => error.message.split("\n")[0] ?? "";
+async function search(ctx, record) {
+  const rows = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    let batch;
+    try {
+      batch = await ghJson(ctx, [
+        "api",
+        `repos/${record.repo}/issues?state=all&sort=created&direction=desc&per_page=100&page=${page}`
+      ]);
+    } catch (error) {
+      return { complete: false, why: `page ${page} could not be read: ${reason(error)}`, rows };
+    }
+    if (!Array.isArray(batch)) return { complete: false, why: `page ${page} was not a list`, rows };
+    rows.push(
+      ...batch.filter((row) => !row.pull_request && (row.body ?? "").includes(record.intentId))
+    );
+    if (batch.length < 100) return { complete: true, why: "", rows };
+  }
+  return { complete: false, why: `only the newest ${MAX_PAGES * 100} were read`, rows };
+}
+var summary = (row) => ({
+  number: row.number,
+  nodeId: row.node_id,
+  url: row.html_url
+});
+async function find(ctx, record) {
+  const { complete, why, rows } = await search(ctx, record);
+  const [row] = rows;
+  if (rows.length > 1)
+    return outcome(record, "conflict", [
+      `${rows.length} issues carry intent ${record.intentId}: ${rows.map((r) => r.html_url).join(", ")}`
+    ]);
+  if (row !== void 0) {
+    const marker = parseMarker(row.body ?? "");
+    const at = row.html_url;
+    if (marker === null)
+      return outcome(record, "conflict", [`${at} mentions the intent, but its marker is damaged`]);
+    if (!sameRepo(marker.repo, record.repo) || marker.id !== record.intentId)
+      return outcome(record, "conflict", [`${at} carries the marker of another request`]);
+    if (marker.request !== record.requestSha256)
+      return outcome(record, "conflict", [`${at} was created from a different request`]);
+    if (record.actor !== null && row.user?.login !== record.actor)
+      return outcome(record, "conflict", [
+        `${at} was opened by @${row.user?.login ?? "ghost"}, not @${record.actor}`
+      ]);
+    if (!complete)
+      return outcome(record, "unknown", [`${at} matches, but the search is incomplete: ${why}`]);
+    return outcome(
+      record,
+      "recovered",
+      [`${at} carries the exact marker${row.state === "closed" ? " and is closed" : ""}`],
+      summary(row)
+    );
+  }
+  if (!complete) return outcome(record, "unknown", [`The search is incomplete: ${why}`]);
+  return null;
+}
+async function verifyConfirmed(ctx, record) {
+  const known = record.remote;
+  const result = await gh(ctx, ["api", `repos/${record.repo}/issues/${known.number}`], {
+    allowFailure: true
+  });
+  if (result.code !== 0)
+    return outcome(record, "unknown", [
+      `#${known.number} was confirmed earlier but cannot be read now: ${result.stderr.trim().split("\n")[0]}`
+    ]);
+  const row = JSON.parse(result.stdout);
+  if (row.node_id !== known.nodeId)
+    return outcome(record, "conflict", [`#${known.number} is no longer the issue cutwater made`]);
+  return outcome(record, "already-confirmed", [
+    `#${known.number} exists${row.state === "closed" ? " and is closed; it was not reopened" : ""}`
+  ]);
+}
+async function recoverIntent(ctx, record) {
+  if (record.phase === "CONFIRMED") return verifyConfirmed(ctx, record);
+  if (record.phase === "ABANDONED")
+    return outcome(record, "conflict", ["The user abandoned this intent."]);
+  const found = await find(ctx, record);
+  if (found !== null) return found;
+  if (record.phase === "PREPARED")
+    return outcome(record, "not-started", ["The journal shows that no request was sent."]);
+  return outcome(record, "unknown", [
+    "The request may have reached GitHub.",
+    "No issue carries its marker, which does not prove that none was created."
+  ]);
+}
+var REFUSED = /* @__PURE__ */ new Set([400, 401, 403, 404, 410, 422]);
+async function ensureIntent(ctx, dir, wanted, opts) {
+  if (ctx.dryRun) {
+    const known = loadIntent(dir, wanted.repo, wanted.intentId);
+    if (known !== null && known.phase !== "PREPARED") return recoverIntent(ctx, known);
+    await createIssue(ctx, wanted.repo, withMarker(wanted));
+    return outcome(wanted, "planned", ["Dry run: nothing was sent or saved."]);
+  }
+  return lockIntent(dir, wanted, async () => {
+    const stored = loadIntent(dir, wanted.repo, wanted.intentId);
+    if (stored !== null && stored.requestSha256 !== wanted.requestSha256)
+      return outcome(stored, "conflict", [
+        `Intent ${stored.intentId} was approved with a different title, body, labels, milestone or assignee.`
+      ]);
+    const record = stored ?? wanted;
+    if (stored === null) save(dir, record);
+    if (record.phase !== "PREPARED" || record.key !== null) {
+      const seen = await recoverIntent(ctx, record);
+      if (seen.status === "recovered") return confirm(dir, record, seen);
+      if (seen.status !== "not-started") return seen;
+    }
+    const sent = {
+      ...record,
+      phase: "MAY_HAVE_SENT",
+      actor: opts.actor,
+      firstAttemptAt: opts.now
+    };
+    save(dir, sent);
+    let created;
+    try {
+      created = await createIssue(ctx, record.repo, withMarker(record));
+    } catch (error) {
+      const details = error instanceof CutwaterError ? error.details : void 0;
+      const refused = error instanceof CutwaterError && details?.unknownOutcome !== true && (error.code === "FORBIDDEN" || REFUSED.has(details?.status ?? 0));
+      if (refused) {
+        save(dir, record);
+        throw error;
+      }
+      const seen = await recoverIntent(ctx, sent);
+      if (seen.status === "recovered") return confirm(dir, sent, seen);
+      return { ...seen, evidence: [reason(error), ...seen.evidence] };
+    }
+    if (created === null) return outcome(sent, "unknown", ["No answer from GitHub."]);
+    return confirm(
+      dir,
+      sent,
+      outcome(sent, "created", ["GitHub returned the new issue."], created)
+    );
+  });
+}
+function withMarker(record) {
+  const { request } = record;
+  return { ...request, body: `${request.body.trimEnd()}
+
+${markerFor(record)}
+`, notes: [] };
+}
+function confirm(dir, record, seen) {
+  save(dir, { ...record, phase: "CONFIRMED", remote: seen.issue });
+  return { ...seen, phase: "CONFIRMED" };
+}
+function intentForRequest(dir, repo, issue, opts) {
+  const fresh = newIntent(repo, issue, opts.key);
+  if (opts.key !== null || opts.forceNew) return fresh;
+  const same = listIntents(dir, repo).filter(
+    (record) => record.key === null && record.phase !== "ABANDONED" && record.contentSha256 === fresh.contentSha256
+  );
+  return same.find((record) => record.phase === "MAY_HAVE_SENT") ?? same[0] ?? fresh;
+}
+async function ensureRequest(ctx, dir, repo, issue, opts) {
+  const run3 = () => ensureIntent(ctx, dir, intentForRequest(dir, repo, issue, opts), opts);
+  if (ctx.dryRun || opts.key !== null || opts.forceNew) return run3();
+  const { contentSha256 } = newIntent(repo, issue, null);
+  return withLock(join8(dir, `${contentSha256}.request.lock`), "This request", run3);
+}
+async function abandonIntent(dir, record) {
+  if (record.phase === "CONFIRMED")
+    throw new CutwaterError("CONFLICT", `#${record.remote?.number} exists, so nothing to abandon.`);
+  await lockIntent(dir, record, async () => save(dir, { ...record, phase: "ABANDONED" }));
+}
+
 // src/lib/plan.ts
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 
 // src/lib/diff.ts
 var MAX_LCS_LINES = 5e3;
@@ -3495,7 +3897,7 @@ function fileSpecs(answers, root) {
       satisfiedBy: () => {
         const found = coderabbitConfig(root);
         if (found !== null && found !== ".coderabbit.yaml") return found;
-        return readText(join8(root, ".coderabbit.config.ts")) === null ? null : ".coderabbit.config.ts";
+        return readText(join9(root, ".coderabbit.config.ts")) === null ? null : ".coderabbit.config.ts";
       }
     });
   }
@@ -3545,7 +3947,7 @@ function computePlan(input) {
     const eol = eolFor(root, spec.path);
     const content = withEol(ensureTrailingNewline(spec.render(vars)), eol);
     const newSha256 = sha256(content);
-    const current = readText(join8(root, spec.path));
+    const current = readText(join9(root, spec.path));
     const currentSha = current === null ? null : sha256(current);
     const base = {
       id,
@@ -3646,7 +4048,7 @@ function computePlan(input) {
     now: manifest?.updatedAt ?? (/* @__PURE__ */ new Date(0)).toISOString()
   });
   const manifestAction = manifest === null ? "create" : predicted.changed ? "update" : "skip";
-  const summary = {
+  const summary2 = {
     create: count("create"),
     update: count("update"),
     conflict: count("conflict"),
@@ -3661,7 +4063,7 @@ function computePlan(input) {
     repo: answers.repo,
     answers,
     entries,
-    summary,
+    summary: summary2,
     notes
   };
 }
@@ -3932,6 +4334,7 @@ async function linkedProjects(ctx, repo) {
 // src/cli.ts
 var BOOLEANS = /* @__PURE__ */ new Set([
   "include-untrusted",
+  "force-new",
   "json",
   "dry-run",
   "offline",
@@ -3970,8 +4373,13 @@ Task loop (Phases 1-5)
   body issue --type T --data FILE [--out FILE]
   issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE
         [--milestone M] [--area A] [--kind K] [--status in-progress|blocked|none]
-        [--assignee LOGIN|none] [--dry-run]
+        [--assignee LOGIN|none] [--key STABLE_KEY] [--force-new] [--dry-run]
                                     the only way to create issues; refuses missing metadata
+                                    and never sends the same request twice
+  issue recover [--intent ID]       what an interrupted create did (read-only)
+  issue ensure --intent ID          finish a recorded create, or adopt its issue
+  issue abandon --intent ID --yes abandon
+                                    release a create the user confirmed never landed
   body pr --data FILE [--out FILE]
   scan-secrets [FILE | -]
   react --issue N --content eyes|rocket|...
@@ -3992,9 +4400,9 @@ function print(out, value, human) {
 `);
 }
 function readInput(path) {
-  if (path === "-") return readFileSync2(0, "utf8");
+  if (path === "-") return readFileSync3(0, "utf8");
   try {
-    return readFileSync2(path, "utf8");
+    return readFileSync3(path, "utf8");
   } catch {
     throw new CutwaterError("USAGE", `Cannot read ${path}`);
   }
@@ -4261,14 +4669,14 @@ async function cmdRuleset(env, sub) {
       "Usage: ruleset status | ruleset ensure [--yes ruleset] [--dry-run]"
     );
   const confirmed = approvals(env.args)?.has("ruleset") ?? false;
-  const outcome = await ensureRuleset(env.ctx, repo, confirmed || env.ctx.dryRun);
+  const outcome2 = await ensureRuleset(env.ctx, repo, confirmed || env.ctx.dryRun);
   print(
     env.out,
-    outcome,
-    () => outcome.action === "needs-confirmation" ? `🔒 Creating or updating the ruleset changes repository settings. Ask the user, then re-run with --yes ruleset.
-$ ${outcome.command.join(" ")}` : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`
+    outcome2,
+    () => outcome2.action === "needs-confirmation" ? `🔒 Creating or updating the ruleset changes repository settings. Ask the user, then re-run with --yes ruleset.
+$ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome2.id ? ` (#${outcome2.id})` : ""}`
   );
-  return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+  return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
 }
 async function cmdManifest(env, sub) {
   if (sub === "validate") {
@@ -4311,7 +4719,7 @@ async function cmdManifest(env, sub) {
     now: now()
   });
   if (changed && !env.ctx.dryRun)
-    writeTextAtomic(resolve(env.root, MANIFEST_PATH), serializeManifest(manifest));
+    writeTextAtomic(resolve2(env.root, MANIFEST_PATH), serializeManifest(manifest));
   const result = {
     written: changed && !env.ctx.dryRun,
     changed,
@@ -4417,20 +4825,95 @@ function cmdBody(env, sub) {
   );
   return EXIT.OK;
 }
-async function cmdIssue(env, sub) {
-  if (sub !== "create")
+var OUTCOME_LINE = {
+  created: "✅ Created",
+  recovered: "✅ Found the issue an interrupted run created:",
+  "already-confirmed": "✅ This request already has its issue:",
+  "not-started": "ℹ️  Nothing was sent to GitHub",
+  planned: "Would create the issue",
+  unknown: "⚠️  It is unknown whether the issue was created",
+  conflict: "❌ Conflict"
+};
+function reportOutcome(env, result, extra, lines) {
+  print(
+    env.out,
+    { ...result, dryRun: env.ctx.dryRun, ...extra },
+    () => [
+      `${OUTCOME_LINE[result.status]}${result.issue ? ` #${result.issue.number}: ${result.issue.url}` : ""}`,
+      ...lines,
+      ...result.evidence.map((line) => `   ${line}`),
+      `   Intent ${result.intentId}. ${result.nextAction}`
+    ].join("\n")
+  );
+  if (result.status === "unknown") return EXIT.REMOTE;
+  return result.status === "conflict" ? EXIT.CONFLICT : EXIT.OK;
+}
+async function cmdIntent(env, sub, repo) {
+  const dir = await journalDir(env.ctx);
+  const id = stringFlag(env.args, "intent");
+  if (id === null && sub === "recover") {
+    const open = listIntents(dir, repo).filter(
+      (record2) => record2.phase === "PREPARED" || record2.phase === "MAY_HAVE_SENT"
+    );
+    const results = [];
+    for (const record2 of open) results.push(await recoverIntent(env.ctx, record2));
+    print(
+      env.out,
+      { repo, intents: results },
+      () => results.length === 0 ? "✅ No interrupted issue creation in this clone" : results.map(
+        (r) => `${OUTCOME_LINE[r.status]}${r.issue ? ` ${r.issue.url}` : ""}
+   Intent ${r.intentId}. ${r.nextAction}`
+      ).join("\n")
+    );
+    if (results.some((r) => r.status === "conflict")) return EXIT.CONFLICT;
+    return results.some((r) => r.status === "unknown") ? EXIT.REMOTE : EXIT.OK;
+  }
+  const record = loadIntent(dir, repo, id ?? requireFlag(env.args, "intent"));
+  if (record === null)
     throw new CutwaterError(
       "USAGE",
-      "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE"
+      `This clone's journal has no intent ${id}.`,
+      void 0,
+      "Run `issue recover` to list the open ones. A journal stays in the clone that made it."
+    );
+  if (sub === "recover") return reportOutcome(env, await recoverIntent(env.ctx, record), {}, []);
+  if (sub === "ensure") {
+    const actor = await viewerLogin(env.ctx);
+    return reportOutcome(
+      env,
+      await ensureIntent(env.ctx, dir, record, { actor, now: now() }),
+      {},
+      []
+    );
+  }
+  if (!approvals(env.args)?.has("abandon"))
+    throw new CutwaterError(
+      "NEEDS_CONFIRMATION",
+      `Abandoning intent ${record.intentId} allows "${record.request.title}" to be created again, which makes a duplicate if the first one landed.`,
+      void 0,
+      "Have the user check GitHub, then re-run with `--yes abandon`."
+    );
+  if (!env.ctx.dryRun) await abandonIntent(dir, record);
+  print(
+    env.out,
+    { intentId: record.intentId, abandoned: !env.ctx.dryRun },
+    () => env.ctx.dryRun ? "Would abandon the intent" : `✅ Abandoned intent ${record.intentId}`
+  );
+  return EXIT.OK;
+}
+async function cmdIssue(env, sub) {
+  if (sub === void 0 || !["create", "recover", "ensure", "abandon"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE | issue recover|ensure|abandon --intent ID"
     );
   await requireAuth(env);
   const { repo } = await pinned(env, { requireRepo: true });
+  if (sub !== "create") return cmdIntent(env, sub, repo);
+  const actor = await viewerLogin(env.ctx);
   const wanted = stringFlag(env.args, "assignee");
   let assignee = wanted === "none" ? null : wanted;
-  if (wanted === null) {
-    const login = await viewerLogin(env.ctx);
-    assignee = isBotLogin(login) ? null : login;
-  }
+  if (wanted === null) assignee = isBotLogin(actor) ? null : actor;
   const prepared = await prepareIssue(env.ctx, repo, {
     type: stringFlag(env.args, "type"),
     priority: stringFlag(env.args, "priority"),
@@ -4442,26 +4925,17 @@ async function cmdIssue(env, sub) {
     status: stringFlag(env.args, "status") ?? "in-progress",
     assignee
   });
-  const issue = await createIssue(env.ctx, repo, prepared);
-  const result = {
-    created: issue !== null,
-    dryRun: env.ctx.dryRun,
-    issue,
-    labels: prepared.labels,
-    milestone: prepared.milestone,
-    assignee: prepared.assignee,
-    notes: prepared.notes
-  };
-  print(
-    env.out,
-    result,
-    () => [
-      issue ? `✅ Created #${issue.number}: ${issue.url}` : "Would create the issue:",
-      `   ${prepared.labels.join(" · ")}`,
-      ...prepared.notes.map((note) => `ℹ️  ${note}`)
-    ].join("\n")
-  );
-  return EXIT.OK;
+  const result = await ensureRequest(env.ctx, await journalDir(env.ctx), repo, prepared, {
+    actor,
+    now: now(),
+    key: stringFlag(env.args, "key"),
+    forceNew: boolFlag(env.args, "force-new")
+  });
+  const { labels, milestone, notes } = prepared;
+  return reportOutcome(env, result, { labels, milestone, assignee: prepared.assignee, notes }, [
+    `   ${labels.join(" · ")}`,
+    ...notes.map((note) => `ℹ️  ${note}`)
+  ]);
 }
 function cmdScanSecrets(env, rest) {
   const findings = scanSecrets(readInput(rest[0] ?? "-"));
@@ -4488,7 +4962,7 @@ async function run2(argv) {
 `);
     return command || boolFlag(args, "help") ? EXIT.OK : EXIT.ERROR;
   }
-  const cwd = resolve(stringFlag(args, "cwd") ?? process.cwd());
+  const cwd = resolve2(stringFlag(args, "cwd") ?? process.cwd());
   const ctx = createContext({ cwd, dryRun: boolFlag(args, "dry-run") });
   const info = await gitInfo(ctx);
   const env = { ctx, args, out, root: info.root ?? cwd };

@@ -5,6 +5,7 @@
 // through gh. Used directly by unit tests and through test/fake-gh/bin/gh
 // by integration tests. Unsupported commands fail loudly (exit 2).
 import { execFileSync } from "node:child_process";
+import { URLSearchParams } from "node:url";
 import { handleProject } from "./projects.mjs";
 
 export function newState(overrides = {}) {
@@ -263,9 +264,21 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
       repo.issues.push(issue);
       return json(issue);
     }
+    const page = /^issues\?(.*)$/.exec(rest);
+    if (page && method === "GET") {
+      const query = new URLSearchParams(page[1]);
+      const size = Number(query.get("per_page") ?? 30);
+      const start = (Number(query.get("page") ?? 1) - 1) * size;
+      // As on GitHub, pull requests are listed here too.
+      const rows = [...repo.issues, ...repo.pulls.map((p) => ({ ...p, pull_request: {} }))]
+        .filter((r) => query.get("state") === "all" || (r.state ?? "open") === "open")
+        .sort((a, b) => b.number - a.number);
+      return json(rows.slice(start, start + size));
+    }
     const thread = /^(issues|pulls)\/(\d+)(?:\/(comments|reviews))?(?:\?.*)?$/.exec(rest);
     if (thread && method === "GET") {
-      const t = repo.threads?.[thread[2]];
+      const made = repo.issues.find((r) => r.number === Number(thread[2]) && r.node_id);
+      const t = repo.threads?.[thread[2]] ?? (made && { issue: made });
       if (!t) return fail("HTTP 404: Not Found");
       if (thread[1] === "issues" && !thread[3]) return json(t.issue);
       if (thread[1] === "issues" && thread[3] === "comments") return json(t.comments ?? []);
