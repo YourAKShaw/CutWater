@@ -32,7 +32,7 @@ import { branchName } from "./lib/branch.ts";
 import { lintCommit } from "./lib/commitlint.ts";
 import { detect } from "./lib/detect.ts";
 import { CutwaterError, EXIT, exitCodeFor } from "./lib/errors.ts";
-import { createContext, type ExecContext } from "./lib/exec.ts";
+import { createContext, ghJson, type ExecContext } from "./lib/exec.ts";
 import { react, reviewBots, status, wikiCheck } from "./lib/github.ts";
 import {
   abandonIntent,
@@ -51,6 +51,7 @@ import {
   buildManifest,
   readManifest,
   serializeManifest,
+  withBot,
   type ManifestFile,
   type Manifest,
 } from "./lib/manifest.ts";
@@ -77,13 +78,15 @@ import { ensureProject, planProject, type EnsureResult } from "./lib/project.ts"
 import { syncProject, type SyncResult } from "./lib/sync.ts";
 import { formatBoard } from "./lib/board.ts";
 import { createSeeds, prepareSeeds, SETUP_KEY, validateSeeds } from "./lib/seed.ts";
-import { writeTextAtomic } from "./lib/fsutil.ts";
+import { botConfigPath, botGuide, loadBotConfig, mintToken, verifyBot } from "./lib/bot.ts";
+import { readText, writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
 const BOOLEANS = new Set([
   "include-untrusted",
   "force-new",
   "label-changed",
+  "record",
   "json",
   "dry-run",
   "offline",
@@ -101,7 +104,7 @@ Setup (Phase 0)
   preflight [--needs project|read:project]
                                     git, gh auth, login, repository, token scopes
   audit [--offline] [--accept-org-defaults]
-                                    check items A1-A18 and classify the repository
+                                    check items A1-A20 and classify the repository
   defaults [--out answers.json]     interview defaults detected from the repository
   plan --answers FILE [--out FILE]  render templates and compare with disk (read-only)
   apply --plan FILE [--yes ID,ID | --yes-file FILE | --yes none] [--dry-run]
@@ -110,6 +113,9 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  bot guide                         steps to create your own GitHub App bot
+  bot verify [--record]             check that the bot works for this repository
+  bot token                         print a one-hour token, only for use in "$(…)"
   labels sync [--emoji] [--dry-run] create or update the standard labels
   ruleset status | ruleset ensure [--yes ruleset] [--dry-run]
   manifest validate | manifest write --answers FILE [--dry-run]
@@ -319,6 +325,9 @@ async function cmdDefaults(env: Env): Promise<number> {
   const trust = loadTrust(env.root);
   const bots = info !== null && repo ? await reviewBots(env.ctx, repo) : [];
   const result = defaultAnswers({
+    ...(readManifest(env.root).manifest?.choices.identity === undefined
+      ? { botConfigured: readText(botConfigPath()) !== null }
+      : {}),
     reviewBots: bots.filter((bot) => !trust.bots.has(bot) && !trust.reviewers.has(bot)),
     linkedProjects: linked,
     projectScopeMissing,
@@ -480,6 +489,71 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
       : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`,
   );
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+
+/** `bot guide|verify|token`: the user's own GitHub App (ADR 0012). */
+async function cmdBot(env: Env, sub: string | undefined): Promise<number> {
+  if (sub === undefined || !["guide", "verify", "token"].includes(sub))
+    throw new CutwaterError("USAGE", "Usage: bot guide | bot verify [--record] | bot token");
+  const { repo } = await pinned(env, { requireRepo: true });
+  if (sub === "guide") {
+    await requireAuth(env);
+    const { owner } = await ghJson<{ owner: { type: string } }>(env.ctx, ["api", `repos/${repo}`]);
+    const guide = botGuide(repo as string, owner.type === "Organization");
+    print(env.out, { guide }, () => guide.trimEnd());
+    return EXIT.OK;
+  }
+  const config = loadBotConfig();
+  if (config === null)
+    throw new CutwaterError(
+      "VALIDATION",
+      `No GitHub App settings at ${botConfigPath()}`,
+      undefined,
+      "Run `cw bot guide` and follow its steps",
+    );
+  if (sub === "token") {
+    if (process.stdout.isTTY)
+      throw new CutwaterError(
+        "USAGE",
+        "The token would be shown on the screen.",
+        undefined,
+        'Use it in a command: GH_TOKEN="$(cw bot token)" gh …',
+      );
+    process.stdout.write(await mintToken(config, repo as string));
+    return EXIT.OK;
+  }
+  const report = await verifyBot(config, repo as string);
+  let recorded = false;
+  if (boolFlag(env.args, "record")) {
+    if (report.missing.length > 0)
+      throw new CutwaterError(
+        "VALIDATION",
+        `${report.bot.login} lacks ${report.missing.join(", ")}`,
+        undefined,
+        "Add them in the App's settings, accept them in the installation, and run this again",
+      );
+    const { manifest } = readManifest(env.root);
+    if (manifest === null)
+      throw new CutwaterError(
+        "USAGE",
+        "There is no valid manifest to record the bot in; run setup first",
+      );
+    const next = withBot(manifest, report.bot, now());
+    recorded = next !== manifest;
+    if (recorded) writeTextAtomic(join(env.root, MANIFEST_PATH), serializeManifest(next));
+  }
+  print(env.out, { ...report, recorded }, () =>
+    [
+      `${report.missing.length === 0 ? "✅" : "❌"} ${report.bot.login} can sign in to ${repo} (installation ${report.bot.installationId})`,
+      `   Granted: ${Object.entries(report.bot.permissions)
+        .map(([name, level]) => `${name}: ${level}`)
+        .join(", ")}`,
+      ...(report.missing.length > 0 ? [`   Missing: ${report.missing.join(", ")}`] : []),
+      ...report.optionalMissing.map((line) => `   Optional, not granted: ${line}`),
+      ...(recorded ? ["   Recorded in the manifest"] : []),
+    ].join("\n"),
+  );
+  return report.missing.length === 0 ? EXIT.OK : EXIT.AUTH;
 }
 
 /** Best-effort, like `react`: apart from a wrong command line it always exits 0. */
@@ -1028,6 +1102,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdRuleset(env, sub);
     case "project":
       return cmdProject(env, sub);
+    case "bot":
+      return cmdBot(env, sub);
     case "manifest":
       return cmdManifest(env, sub);
     case "lint-commit":

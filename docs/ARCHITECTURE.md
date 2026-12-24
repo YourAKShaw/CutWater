@@ -52,7 +52,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/exec.ts` | The only place processes start: argument arrays and no shell, the allowlist, repository pinning, dry-run, retries, call logging |
 | `lib/errors.ts` | Typed errors (`AUTH`, `SCOPE`, `NOT_FOUND`, `RATE_LIMIT`, `CONFLICT`, `VALIDATION`, …), remediation lines, exit codes |
 | `lib/preflight.ts` | git state, gh auth and scopes, login discovery, repository resolution |
-| `lib/audit.ts` | Items A1–A18, org defaults, classification |
+| `lib/audit.ts` | Items A1–A20, org defaults, classification |
 | `lib/answers.ts`, `lib/detect.ts` | Interview defaults, validation, stack profiles, template variables |
 | `lib/templates.ts` | The strict template renderer and asset lookup |
 | `lib/plan.ts` | Render and compare every file: create, skip, update or conflict, with diffs |
@@ -66,6 +66,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/issue.ts` | Issue creation with required type, priority and milestone; the missing-metadata check |
 | `lib/project.ts` | GitHub Projects: the wanted board, the live board and the entries between them ([ADR 0010](adr/0010-github-projects.md)) |
 | `lib/sync.ts` | Labels → board Status and Priority, one way, with the drift guard |
+| `lib/bot.ts` | The user's GitHub App: guide, live check and one-repository tokens; the only direct network calls ([ADR 0012](adr/0012-bot-identity.md)) |
 | `lib/seed.ts` | The approved first batch of issues: checked together, created with stable keys |
 | `lib/board.ts` | The board section of `cw status`: counts, your cards, drift from labels |
 | `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |

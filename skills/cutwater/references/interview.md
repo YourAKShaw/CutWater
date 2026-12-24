@@ -14,7 +14,7 @@
 - Ask **one grouped round**. Never drip questions one at a time.
 - Pre-fill every default from `cw defaults --json`. Enter, "ok" or "defaults" accepts them all.
 - List every assumption so the user can correct it.
-- `mustAsk` fields (the description and the ruleset) have no safe default: ask them explicitly.
+- `mustAsk` fields (the description, the ruleset and, until it is recorded, the identity) have no safe default: ask them explicitly.
 - If a reply is ambiguous, ask a short follow-up only for that field.
 
 ## Questions and defaults
@@ -39,6 +39,7 @@
 | Labels | Emoji in label names? | no: plain names are easier to type in `--label` | `emojiLabels` |
 | Trust | Do you run your own GitHub App bot? Its exact login, so `cw read` shows its text | none; ask only when the user mentions a bot | `trustedBots` (for example `["my-app[bot]"]`) |
 | | Show review text by `<bot>` without asking each time? | **no**; ask only when `cw defaults` notes that a review bot has commented | `trustedReviewers` (for example `["coderabbitai[bot]"]`) |
+| Identity | Run as your own GitHub App bot, so agent actions do not appear as you? | **yes**, recommended; `cw defaults` notes whether an App is already configured. "No" is recorded | `identity` (`bot`, `user`) |
 | Tracker | Is the repository linked to an external tracker (Entalpa, Jira or Linear)? Its project key, if any | `none` | `tracker` (`none`, `entalpa`, `jira`, `linear`), `trackerKey` (for example `"ABC"`; Jira and Linear only) |
 | Commit mode | Brand-new empty repository: commit setup directly to the default branch? | yes if empty, otherwise a setup branch and PR | `commitMode` (`direct` or `pr`) |
 
@@ -81,6 +82,7 @@ Projects     off · (on → title "demo Development", owner octocat, create new 
 Extras       wiki ✗ · default-branch ruleset: <ask — blocks direct pushes, needs admin rights>
              CodeRabbit config ✗ (off · quiet · chill · assertive; needs the CodeRabbit app)
 Labels       plain names (emoji: no)
+Identity     your own GitHub App bot (recommended; I print the steps) · your account
 Commit mode  empty repo → commit setup directly to main (else a setup branch + PR)
 
 Assumptions: <one line each from cw defaults notes>

@@ -42,6 +42,10 @@
           "type": "string", "pattern": "^[A-Z][A-Z0-9]{0,9}$",
           "description": "v2. Project key of a jira or linear tracker, such as ABC."
         },
+        "identity": {
+          "enum": ["bot", "user"],
+          "description": "v2. Who acts on GitHub: the user's own App bot or the user. Missing means it was never asked."
+        },
         "trustedBots": {
           "type": "array", "uniqueItems": true, "minItems": 1,
           "description": "v2. The maintainer's own GitHub App bots, whose text cw read shows like a collaborator's.",
@@ -147,7 +151,19 @@
           }
         }
       }
+    },
+    "bot": {
+      "type": "object",
+      "description": "v2. The verified App bot. Never the key, its path or a token.",
+      "additionalProperties": false,
+      "required": ["slug", "login", "installationId", "permissions"],
+      "properties": {
+        "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "login": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*\\[bot\\]$" },
+        "installationId": { "type": "integer" },
+        "permissions": { "type": "object", "additionalProperties": { "enum": ["read", "write", "admin"] } }
+      }
     }
   },
-  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "required": ["project"] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }] } }} }}]
+  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "anyOf": [{ "required": ["project"] }, { "required": ["bot"] }] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }, { "required": ["identity"] }] } }} }}]
 }
