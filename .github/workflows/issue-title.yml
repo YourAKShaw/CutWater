@@ -40,6 +40,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Ticket keys are checked against the tracker recorded in .github/cutwater.json.
           printf '%s' "$TITLE" | node skills/cutwater/scripts/cutwater.mjs lint-title - --json > result.json || true
           valid=$(node -e 'const r=JSON.parse(require("fs").readFileSync("result.json","utf8"));process.stdout.write(String(r.valid===true))')
           marker='<!-- cutwater:issue-title -->'

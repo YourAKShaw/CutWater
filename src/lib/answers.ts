@@ -11,6 +11,7 @@ import { botListProblems } from "./botlist.ts";
 import { CutwaterError } from "./errors.ts";
 import { STACKS, stackProfile, type Detection, type Stack } from "./detect.ts";
 import { labelName } from "./labels.ts";
+import { trackerProblems, type Tracker } from "./title.ts";
 import type { TemplateVars } from "./templates.ts";
 
 export const LICENSES = ["MIT", "Apache-2.0", "GPL-3.0", "none"] as const;
@@ -85,6 +86,10 @@ export interface Answers {
   trustedBots?: string[];
   /** Third-party review bots (`coderabbitai[bot]`) this repository opts in to. Off unless listed. */
   trustedReviewers?: string[];
+  /** External tracker that issue titles link to. Missing keeps the recorded one; "none" clears it. */
+  tracker?: Tracker;
+  /** Tracker project key, such as ABC; jira and linear only. */
+  trackerKey?: string;
 }
 
 export interface DefaultsInput {
@@ -247,6 +252,7 @@ export function validateAnswers(input: unknown): Answers {
       seed: false,
     };
   }
+  problems.push(...trackerProblems(a.tracker, a.trackerKey));
   for (const key of ["trustedBots", "trustedReviewers"])
     if (a[key] !== undefined) problems.push(...botListProblems(key, a[key]));
   if (a.project !== undefined) problems.push(...projectProblems(a.project, a.repo));

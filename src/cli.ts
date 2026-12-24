@@ -537,12 +537,16 @@ function cmdLintTitle(env: Env, rest: string[]): number {
   if (flag !== null) title = flag;
   else if (rest[0] === "-" || rest.length === 0) title = readInput("-").replace(/\r?\n$/, "");
   else title = rest.join(" ");
-  const tracker = stringFlag(env.args, "tracker") ?? "none";
+  const recorded = readManifest(env.root).manifest?.choices;
+  const passed = stringFlag(env.args, "tracker");
+  const tracker = passed ?? recorded?.tracker ?? "none";
   if (!(TRACKERS as readonly string[]).includes(tracker))
     throw new CutwaterError("USAGE", `--tracker must be one of: ${TRACKERS.join(", ")}`);
   const label = stringFlag(env.args, "label");
   const result = lintTitle(title, {
     tracker: tracker as Tracker,
+    // The recorded key belongs to the recorded tracker, not to one passed by hand.
+    trackerKey: passed === null || passed === recorded?.tracker ? recorded?.trackerKey : null,
     labelType: label ? label.replace(/^type:\s*/, "") : null,
   });
   print(env.out, result, () =>
@@ -697,6 +701,7 @@ async function cmdIssue(env: Env, sub: string | undefined): Promise<number> {
   let assignee: string | null = wanted === "none" ? null : wanted;
   // A bot cannot own work: an issue it files stays unassigned unless told otherwise.
   if (wanted === null) assignee = isBotLogin(actor) ? null : actor;
+  const choices = readManifest(env.root).manifest?.choices;
   const prepared = await prepareIssue(env.ctx, repo as string, {
     type: stringFlag(env.args, "type"),
     priority: stringFlag(env.args, "priority"),
@@ -707,6 +712,8 @@ async function cmdIssue(env: Env, sub: string | undefined): Promise<number> {
     kind: stringFlag(env.args, "kind"),
     status: stringFlag(env.args, "status") ?? "in-progress",
     assignee,
+    tracker: choices?.tracker,
+    trackerKey: choices?.trackerKey,
   });
   const result = await ensureRequest(env.ctx, await journalDir(env.ctx), repo as string, prepared, {
     actor,

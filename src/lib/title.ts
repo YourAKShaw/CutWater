@@ -41,6 +41,21 @@ export const TICKET_SHAPES: Record<Tracker, RegExp> = {
   linear: /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/,
 };
 
+/** A tracker project's own key, such as ABC in ABC-123. */
+export const PROJECT_KEY = /^[A-Z][A-Z0-9]{0,9}$/;
+
+/** Problems with a recorded tracker choice; empty means valid. */
+export function trackerProblems(tracker: unknown, key: unknown): string[] {
+  if (tracker !== undefined && !(TRACKERS as readonly unknown[]).includes(tracker))
+    return [`tracker must be one of: ${TRACKERS.join(", ")}`];
+  if (key === undefined) return [];
+  if (tracker !== "jira" && tracker !== "linear")
+    return ["trackerKey applies only to jira and linear"];
+  return typeof key === "string" && PROJECT_KEY.test(key)
+    ? []
+    : ["trackerKey must be a project key such as ABC"];
+}
+
 export const MAX_TITLE_LENGTH = 72;
 export const MAX_TICKET_LENGTH = 20;
 
@@ -97,6 +112,8 @@ export interface TitleLintResult extends ParsedTitle {
 export interface TitleLintOptions {
   /** Validate the ticket against this tracker's key shape. Default `none`. */
   tracker?: Tracker;
+  /** The tracker project every ticket must belong to, such as ABC. */
+  trackerKey?: string | null;
   /** The issue's `type: <type>` label value, if known. */
   labelType?: string | null;
 }
@@ -173,6 +190,11 @@ export function lintTitle(title: string, opts: TitleLintOptions = {}): TitleLint
       add("ticket-placeholder", "Drop the placeholder and use the standard form.");
     else if (key.length > MAX_TICKET_LENGTH)
       add("ticket-length", `Ticket keys are at most ${MAX_TICKET_LENGTH} characters.`);
+    else if (opts.trackerKey && !key.startsWith(`${opts.trackerKey}-`))
+      add(
+        "ticket-project",
+        `Tickets here belong to ${opts.trackerKey}: use ${opts.trackerKey}-123.`,
+      );
     else if (!TICKET_SHAPES[tracker].test(key))
       add(
         "ticket-format",

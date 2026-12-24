@@ -247,3 +247,18 @@ test("read is the fenced, read-only door to GitHub text", () => {
   assert.equal(w.cli(["read", "merged", "--limit", "0"]).code, 1);
   assert.deepEqual(w.ghCalls().slice(mark).filter(MUTATING), []);
 });
+
+test("lint-title uses the tracker the manifest records unless one is passed", () => {
+  const w = world();
+  const { plan } = prepare(w, (answers) => {
+    answers.tracker = "jira";
+    answers.trackerKey = "ABC";
+  });
+  assert.equal(w.cli(["apply", "--plan", plan, "--yes", "none"]).code, 0);
+  const lint = (title: string, ...flags: string[]) =>
+    w.cli(["lint-title", "--title", title, ...flags]).code;
+  assert.equal(lint("✨ [ABC-1] feat(auth): add passkeys"), 0);
+  assert.equal(lint("✨ [XYZ-1] feat(auth): add passkeys"), 1);
+  assert.equal(lint("✨ [Req-004] feat(auth): add passkeys"), 1);
+  assert.equal(lint("✨ [Req-004] feat(auth): add passkeys", "--tracker", "entalpa"), 0);
+});

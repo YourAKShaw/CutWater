@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { Answers } from "./answers.ts";
 import { botListProblems } from "./botlist.ts";
 import { readText } from "./fsutil.ts";
+import { trackerProblems, type Tracker } from "./title.ts";
 import { MANIFEST_PATH, MANIFEST_SCHEMA_URL, SCHEMA_VERSIONS } from "../version.ts";
 
 export interface ManifestFile {
@@ -86,6 +87,10 @@ export interface Manifest {
     trustedBots?: string[];
     /** v2 only. Third-party review bots the repository opted in to. */
     trustedReviewers?: string[];
+    /** v2 only. The external tracker issue titles link to; missing means none. */
+    tracker?: Tracker;
+    /** v2 only. The tracker project key, such as ABC. */
+    trackerKey?: string;
   };
   applied: {
     files: Record<string, ManifestFile>;
@@ -116,9 +121,11 @@ const CHOICE_KEYS = new Set([
   "securityContact",
   "trustedBots",
   "trustedReviewers",
+  "tracker",
+  "trackerKey",
 ]);
 /** Choices that only a v2 manifest may hold; choosing one upgrades the manifest. */
-const V2_CHOICES = ["project", "trustedBots", "trustedReviewers"] as const;
+const V2_CHOICES = ["project", "trustedBots", "trustedReviewers", "tracker", "trackerKey"] as const;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -203,6 +210,7 @@ export function validateManifest(value: unknown): string[] {
     for (const key of V2_CHOICES)
       if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
     if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
+    errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
     for (const key of ["trustedBots", "trustedReviewers"] as const)
       if (key in choices) errors.push(...botListProblems(`choices.${key}`, choices[key]));
   }
@@ -412,6 +420,12 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
   for (const key of ["trustedBots", "trustedReviewers"] as const) {
     const list = input.answers[key] ?? input.previous?.choices[key] ?? [];
     if (list.length > 0) choices[key] = [...list];
+  }
+  // The tracker follows the same rule; its key belongs to it, so they move together.
+  const from = input.answers.tracker === undefined ? input.previous?.choices : input.answers;
+  if (from?.tracker !== undefined && from.tracker !== "none") {
+    choices.tracker = from.tracker;
+    if (from.trackerKey) choices.trackerKey = from.trackerKey;
   }
   const v2 =
     project !== undefined ||

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lintTitle, parseTitle } from "../src/lib/title.ts";
+import { lintTitle, parseTitle, trackerProblems } from "../src/lib/title.ts";
 
 const rules = (title: string, opts = {}) => lintTitle(title, opts).errors.map((e) => e.rule);
 
@@ -91,4 +91,22 @@ test("parses the parts", () => {
     breaking: true,
     summary: "back up",
   });
+});
+
+test("a recorded tracker is one of the known ones, with a key only where it applies", () => {
+  for (const tracker of [undefined, "none", "entalpa", "jira", "linear"])
+    assert.deepEqual(trackerProblems(tracker, undefined), []);
+  assert.deepEqual(trackerProblems("jira", "ABC"), []);
+  assert.match(trackerProblems("trello", undefined).join(), /must be one of/);
+  assert.match(trackerProblems("entalpa", "ABC").join(), /only to jira and linear/);
+  assert.match(trackerProblems(undefined, "ABC").join(), /only to jira and linear/);
+  assert.match(trackerProblems("jira", "abc-1").join(), /project key/);
+});
+
+test("a recorded project key rejects tickets of other projects", () => {
+  const opts = { tracker: "jira", trackerKey: "ABC" };
+  assert.deepEqual(rules("✨ [ABC-12] feat(auth): add passkeys", opts), []);
+  assert.deepEqual(rules("✨ feat(auth): add passkeys", opts), []);
+  assert.deepEqual(rules("✨ [XYZ-12] feat(auth): add passkeys", opts), ["ticket-project"]);
+  assert.deepEqual(rules("✨ [ABC-x] feat(auth): add passkeys", opts), ["ticket-format"]);
 });

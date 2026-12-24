@@ -38,6 +38,7 @@
 | Labels | Emoji in label names? | no: plain names are easier to type in `--label` | `emojiLabels` |
 | Trust | Do you run your own GitHub App bot? Its exact login, so `cw read` shows its text | none; ask only when the user mentions a bot | `trustedBots` (for example `["my-app[bot]"]`) |
 | | Show review text by `<bot>` without asking each time? | **no**; ask only when `cw defaults` notes that a review bot has commented | `trustedReviewers` (for example `["coderabbitai[bot]"]`) |
+| Tracker | Is the repository linked to an external tracker (Entalpa, Jira or Linear)? Its project key, if any | `none` | `tracker` (`none`, `entalpa`, `jira`, `linear`), `trackerKey` (for example `"ABC"`; Jira and Linear only) |
 | Commit mode | Brand-new empty repository: commit setup directly to the default branch? | yes if empty, otherwise a setup branch and PR | `commitMode` (`direct` or `pr`) |
 
 ## Detection heuristics

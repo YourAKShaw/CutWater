@@ -48,7 +48,7 @@ Run the bundled helper; never read its source. `scripts/` is inside this skill's
 | `cw manifest validate` / `cw manifest write --answers <file>` | Check or record the manifest |
 | `cw branch-name --issue <n> --title "<title>"` | `<login>/<type>/<n>-<kebab>`; type from the title, or `--type <t>` |
 | `cw lint-commit --file <msg> --issue <n>` | Validate a commit message before committing |
-| `cw lint-title --title "<title>" [--tracker <t>] [--label "type: <t>"]` | Validate an issue title before creating or editing the issue |
+| `cw lint-title --title "<title>" [--label "type: <t>"]` | Validate an issue title, with the tracker recorded in the manifest |
 | `cw body issue --type <t> --data <json> --out <md>` / `cw body pr --data <json> --out <md>` | Build bodies (secret-scanned) |
 | `cw issue create --type <t> --priority p0…p3 --title … --body-file …` | The only way to create an issue: refuses a missing type, priority or ambiguous milestone |
 | `cw issue recover` | After an interruption: which issue creations landed (read-only). Never re-create an `unknown` one |
