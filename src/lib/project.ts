@@ -428,6 +428,54 @@ export async function liveDiff(
   return { observed, entries: diffProject(desired, observed, recorded, true) };
 }
 
+export interface ProjectHealth {
+  status: "pass" | "fail" | "unknown";
+  detail: string;
+  /** Fields people renamed in the web UI. They still work, because ids are stored. */
+  renamed: string[];
+}
+
+/** Compare the recorded board with the live one, by id. Read-only (audit item A18). */
+export async function checkProject(
+  ctx: ExecContext,
+  recorded: ManifestProject,
+  repo: string,
+): Promise<ProjectHealth> {
+  const fail = (detail: string, renamed: string[] = []): ProjectHealth => ({
+    ...{ status: "fail", detail, renamed },
+  });
+  let live: ObservedProject | null;
+  try {
+    live = await observeProject(ctx, recorded.owner, recorded.number, repo);
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    return { status: "unknown", detail: `${error.message}. ${error.remediation}`, renamed: [] };
+  }
+  if (live === null) return fail(`Project #${recorded.number} no longer exists`);
+  if (live.id !== recorded.id) return fail(`Project #${recorded.number} is a different board now`);
+  if (live.closed) return fail(`Project #${recorded.number} is closed`);
+  if (!live.linked) return fail(`Project #${recorded.number} is not linked to ${repo}`);
+  const renamed: string[] = [];
+  const missing: string[] = [];
+  for (const key of ["status", "priority"] as const) {
+    const stored = recorded.fields[key];
+    if (stored === undefined) continue;
+    const spec = FIELD_SPECS[key];
+    const field = live.fields.find((f) => f.id === stored.id);
+    if (field === undefined) {
+      missing.push(`the ${spec.name} field`);
+      continue;
+    }
+    if (field.name !== spec.name) renamed.push(`"${spec.name}" → "${field.name}"`);
+    const options: Record<string, string | undefined> = stored.options;
+    for (const [option, name] of spec.options)
+      if (options[option] !== undefined && !field.options.some((o) => o.id === options[option]))
+        missing.push(`the ${spec.name} option ${name}`);
+  }
+  if (missing.length > 0) return fail(`missing on the board: ${missing.join(", ")}`, renamed);
+  return { status: "pass", detail: "open, linked, all recorded fields and options exist", renamed };
+}
+
 // ── Applying (cw project ensure) ───────────────────────────────────────────
 
 export type ProjectEntryResult =
