@@ -24,7 +24,9 @@
     "turn this folder into a GitHub repo with a license and code of conduct",
     "file a bug for the login crash and fix it on a branch",
     "protect the default branch with a ruleset",
-    "I want every change traced from issue to PR here"
+    "I want every change traced from issue to PR here",
+    "add this to my project board",
+    "set up a kanban for this repo"
   ],
   "should_not_trigger": [
     "explain this regex",
@@ -46,6 +48,8 @@
     "write a bash one-liner to count lines in all .ts files",
     "debug this null pointer exception",
     "draft an email to my manager",
-    "what does this stack trace mean?"
+    "what does this stack trace mean?",
+    "what is a GitHub project?",
+    "draw me a kanban board in ASCII"
   ]
 }

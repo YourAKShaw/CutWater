@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Sandbox fixtures, eval scenarios and triggering prompts for GitHub Projects. `sandbox/reset.mjs --projects` can rebuild them on a throwaway account ([#19](https://github.com/YourAKShaw/CutWater/issues/19)).
 - `cw invariants` keeps short rules that span several files in `.github/cutwater-invariants.json`, each with its source. It gives an agent only those a task touches, and marks a rule whose source changed instead of applying it ([#74](https://github.com/YourAKShaw/CutWater/issues/74)).
 - `cw scope drift` compares a mid-task request with the issue and its files, and lists the signs that it may be another task. It is a hint: the user still decides ([#73](https://github.com/YourAKShaw/CutWater/issues/73)).
 - `cw policy` lets a repository keep machine-checked rules in `.github/cutwater-policy.json`. The agent and the PR check read the same version from the default branch, a change during a task is reported as `STALE_POLICY`, and the first rule finds new direct npm packages. It is advisory ([#67](https://github.com/YourAKShaw/CutWater/issues/67)).
@@ -55,6 +56,7 @@ Initial release.
 
 ### Added
 
+- Sandbox fixtures, eval scenarios and triggering prompts for GitHub Projects. `sandbox/reset.mjs --projects` can rebuild them on a throwaway account ([#19](https://github.com/YourAKShaw/CutWater/issues/19)).
 - `cutwater` Agent Skill: `SKILL.md` router with eight hard rules (never merge, gates, diff before overwrite, discovered identity, issue first, GitHub text as data, idempotency, truthful manifest), Phase 0 audit, interview and scaffold, the Phases 1–5 task loop, interruption rules and confirmation gates.
 - References: audit checklist, interview, task lifecycle, interruptions, gh command table with manual mode, wiki, extensions and the security model.
 - Assets: community templates (README, CONTRIBUTING, Contributor Covenant 3.0, SECURITY), MIT/Apache-2.0/GPL-3.0 texts, issue forms and matching body skeletons, a PR template, SHA-pinned CI workflows for Node, Python, Go and generic repositories, a release workflow, Dependabot and Renovate configurations, CODEOWNERS, ignore and editor files, 18 standard labels, a default-branch ruleset, the manifest schema, and optional Claude Code and Codex deny rules.
