@@ -34,7 +34,18 @@ import { detect } from "./lib/detect.ts";
 import { CutwaterError, EXIT, exitCodeFor } from "./lib/errors.ts";
 import { createContext, type ExecContext } from "./lib/exec.ts";
 import { react, reviewBots, status, wikiCheck } from "./lib/github.ts";
-import { createIssue, prepareIssue } from "./lib/issue.ts";
+import {
+  abandonIntent,
+  ensureIntent,
+  ensureRequest,
+  journalDir,
+  listIntents,
+  loadIntent,
+  recoverIntent,
+  type IntentOutcome,
+  type OutcomeStatus,
+} from "./lib/intent.ts";
+import { prepareIssue } from "./lib/issue.ts";
 import { applyLabels, desiredLabels, diffLabels, listLabels } from "./lib/labels.ts";
 import {
   buildManifest,
@@ -64,6 +75,7 @@ import { MANIFEST_PATH, VERSION } from "./version.ts";
 
 const BOOLEANS = new Set([
   "include-untrusted",
+  "force-new",
   "json",
   "dry-run",
   "offline",
@@ -103,8 +115,13 @@ Task loop (Phases 1-5)
   body issue --type T --data FILE [--out FILE]
   issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE
         [--milestone M] [--area A] [--kind K] [--status in-progress|blocked|none]
-        [--assignee LOGIN|none] [--dry-run]
+        [--assignee LOGIN|none] [--key STABLE_KEY] [--force-new] [--dry-run]
                                     the only way to create issues; refuses missing metadata
+                                    and never sends the same request twice
+  issue recover [--intent ID]       what an interrupted create did (read-only)
+  issue ensure --intent ID          finish a recorded create, or adopt its issue
+  issue abandon --intent ID --yes abandon
+                                    release a create the user confirmed never landed
   body pr --data FILE [--out FILE]
   scan-secrets [FILE | -]
   react --issue N --content eyes|rocket|...
@@ -588,21 +605,98 @@ function cmdBody(env: Env, sub: string | undefined): number {
   return EXIT.OK;
 }
 
-async function cmdIssue(env: Env, sub: string | undefined): Promise<number> {
-  if (sub !== "create")
+const OUTCOME_LINE: Record<OutcomeStatus, string> = {
+  created: "✅ Created",
+  recovered: "✅ Found the issue an interrupted run created:",
+  "already-confirmed": "✅ This request already has its issue:",
+  "not-started": "ℹ️  Nothing was sent to GitHub",
+  planned: "Would create the issue",
+  unknown: "⚠️  It is unknown whether the issue was created",
+  conflict: "❌ Conflict",
+};
+
+function reportOutcome(env: Env, result: IntentOutcome, extra: object, lines: string[]): number {
+  print(env.out, { ...result, dryRun: env.ctx.dryRun, ...extra }, () =>
+    [
+      `${OUTCOME_LINE[result.status]}${result.issue ? ` #${result.issue.number}: ${result.issue.url}` : ""}`,
+      ...lines,
+      ...result.evidence.map((line) => `   ${line}`),
+      `   Intent ${result.intentId}. ${result.nextAction}`,
+    ].join("\n"),
+  );
+  if (result.status === "unknown") return EXIT.REMOTE;
+  return result.status === "conflict" ? EXIT.CONFLICT : EXIT.OK;
+}
+
+/** `issue recover|ensure|abandon`: act on intents already in this clone's journal. */
+async function cmdIntent(env: Env, sub: string, repo: string): Promise<number> {
+  const dir = await journalDir(env.ctx);
+  const id = stringFlag(env.args, "intent");
+  if (id === null && sub === "recover") {
+    const open = listIntents(dir, repo).filter(
+      (record) => record.phase === "PREPARED" || record.phase === "MAY_HAVE_SENT",
+    );
+    const results: IntentOutcome[] = [];
+    for (const record of open) results.push(await recoverIntent(env.ctx, record));
+    print(env.out, { repo, intents: results }, () =>
+      results.length === 0
+        ? "✅ No interrupted issue creation in this clone"
+        : results
+            .map(
+              (r) =>
+                `${OUTCOME_LINE[r.status]}${r.issue ? ` ${r.issue.url}` : ""}\n   Intent ${r.intentId}. ${r.nextAction}`,
+            )
+            .join("\n"),
+    );
+    if (results.some((r) => r.status === "conflict")) return EXIT.CONFLICT;
+    return results.some((r) => r.status === "unknown") ? EXIT.REMOTE : EXIT.OK;
+  }
+  const record = loadIntent(dir, repo, id ?? requireFlag(env.args, "intent"));
+  if (record === null)
     throw new CutwaterError(
       "USAGE",
-      "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE",
+      `This clone's journal has no intent ${id}.`,
+      undefined,
+      "Run `issue recover` to list the open ones. A journal stays in the clone that made it.",
+    );
+  if (sub === "recover") return reportOutcome(env, await recoverIntent(env.ctx, record), {}, []);
+  if (sub === "ensure") {
+    const actor = await viewerLogin(env.ctx);
+    return reportOutcome(
+      env,
+      await ensureIntent(env.ctx, dir, record, { actor, now: now() }),
+      {},
+      [],
+    );
+  }
+  if (!approvals(env.args)?.has("abandon"))
+    throw new CutwaterError(
+      "NEEDS_CONFIRMATION",
+      `Abandoning intent ${record.intentId} allows "${record.request.title}" to be created again, which makes a duplicate if the first one landed.`,
+      undefined,
+      "Have the user check GitHub, then re-run with `--yes abandon`.",
+    );
+  if (!env.ctx.dryRun) await abandonIntent(dir, record);
+  print(env.out, { intentId: record.intentId, abandoned: !env.ctx.dryRun }, () =>
+    env.ctx.dryRun ? "Would abandon the intent" : `✅ Abandoned intent ${record.intentId}`,
+  );
+  return EXIT.OK;
+}
+
+async function cmdIssue(env: Env, sub: string | undefined): Promise<number> {
+  if (sub === undefined || !["create", "recover", "ensure", "abandon"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE | issue recover|ensure|abandon --intent ID",
     );
   await requireAuth(env);
   const { repo } = await pinned(env, { requireRepo: true });
+  if (sub !== "create") return cmdIntent(env, sub, repo as string);
+  const actor = await viewerLogin(env.ctx);
   const wanted = stringFlag(env.args, "assignee");
   let assignee: string | null = wanted === "none" ? null : wanted;
-  if (wanted === null) {
-    const login = await viewerLogin(env.ctx);
-    // A bot cannot own work: an issue it files stays unassigned unless told otherwise.
-    assignee = isBotLogin(login) ? null : login;
-  }
+  // A bot cannot own work: an issue it files stays unassigned unless told otherwise.
+  if (wanted === null) assignee = isBotLogin(actor) ? null : actor;
   const prepared = await prepareIssue(env.ctx, repo as string, {
     type: stringFlag(env.args, "type"),
     priority: stringFlag(env.args, "priority"),
@@ -614,24 +708,17 @@ async function cmdIssue(env: Env, sub: string | undefined): Promise<number> {
     status: stringFlag(env.args, "status") ?? "in-progress",
     assignee,
   });
-  const issue = await createIssue(env.ctx, repo as string, prepared);
-  const result = {
-    created: issue !== null,
-    dryRun: env.ctx.dryRun,
-    issue,
-    labels: prepared.labels,
-    milestone: prepared.milestone,
-    assignee: prepared.assignee,
-    notes: prepared.notes,
-  };
-  print(env.out, result, () =>
-    [
-      issue ? `✅ Created #${issue.number}: ${issue.url}` : "Would create the issue:",
-      `   ${prepared.labels.join(" · ")}`,
-      ...prepared.notes.map((note) => `ℹ️  ${note}`),
-    ].join("\n"),
-  );
-  return EXIT.OK;
+  const result = await ensureRequest(env.ctx, await journalDir(env.ctx), repo as string, prepared, {
+    actor,
+    now: now(),
+    key: stringFlag(env.args, "key"),
+    forceNew: boolFlag(env.args, "force-new"),
+  });
+  const { labels, milestone, notes } = prepared;
+  return reportOutcome(env, result, { labels, milestone, assignee: prepared.assignee, notes }, [
+    `   ${labels.join(" · ")}`,
+    ...notes.map((note) => `ℹ️  ${note}`),
+  ]);
 }
 
 function cmdScanSecrets(env: Env, rest: string[]): number {

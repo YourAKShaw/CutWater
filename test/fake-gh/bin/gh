@@ -24,6 +24,12 @@ if (args.includes("--input")) {
 }
 const result = handle(state, args, { input, cwd: process.cwd() });
 writeFileSync(statePath, JSON.stringify(state, null, 2));
+// Crash test: the request landed, and cutwater dies before it hears back.
+if (state.killCaller && args.join(" ").includes(state.killCaller)) {
+  delete state.killCaller;
+  writeFileSync(statePath, JSON.stringify(state, null, 2));
+  process.kill(process.ppid, "SIGKILL");
+}
 if (process.env.FAKE_GH_LOG) appendFileSync(process.env.FAKE_GH_LOG, `${JSON.stringify(args)}\n`);
 process.stdout.write(result.stdout);
 process.stderr.write(result.stderr);

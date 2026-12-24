@@ -3,13 +3,17 @@
 
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, join, posix } from "node:path";
 
@@ -61,6 +65,32 @@ export function writeTextAtomic(path: string, text: string): void {
   const tmp = `${path}.cutwater-${process.pid}.tmp`;
   writeFileSync(tmp, text, "utf8");
   renameSync(tmp, path);
+}
+
+/**
+ * Atomic write that survives a crash right after it returns: the file and its
+ * directory are flushed. Private to the user (0600). Throws when it cannot.
+ */
+export function writeTextDurable(path: string, text: string): void {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  const fd = openSync(tmp, "w", 0o600);
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+  // Windows cannot open a directory to flush it; the rename is journaled there.
+  if (process.platform === "win32") return;
+  const handle = openSync(dir, "r");
+  try {
+    fsyncSync(handle);
+  } finally {
+    closeSync(handle);
+  }
 }
 
 /**

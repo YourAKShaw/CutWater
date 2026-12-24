@@ -104,6 +104,9 @@ const SIGNALS: { signal: string; pattern: RegExp }[] = [
   },
 ];
 
+const OWN_MARKER =
+  /^<!-- cutwater:issue-intent:v1 repo=[A-Za-z0-9-]+\/[A-Za-z0-9._-]+ id=[0-9a-f-]{36} request=sha256:[0-9a-f]{64} -->$/;
+
 /** Remove invisible characters and report hidden content. */
 export function sanitize(text: string, source: string, signals: InjectionSignal[]): string {
   const invisible = text.match(INVISIBLE);
@@ -116,7 +119,8 @@ export function sanitize(text: string, source: string, signals: InjectionSignal[
   const clean = text.replace(INVISIBLE, "");
   for (const match of clean.matchAll(/<!--([\s\S]*?)-->/g)) {
     const hidden = (match[1] ?? "").trim();
-    if (hidden !== "")
+    // cutwater's own issue marker holds only a repository name, an id and a digest.
+    if (hidden !== "" && !OWN_MARKER.test(match[0]))
       signals.push({ source, signal: "hidden-html-comment", excerpt: hidden.slice(0, 120) });
   }
   return clean.length > MAX_TEXT

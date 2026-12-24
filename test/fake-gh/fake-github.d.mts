@@ -65,6 +65,8 @@ export interface FakeProject {
 }
 
 export interface FakeState {
+  /** Kill the process that called gh once a call matching this text has landed. */
+  killCaller?: string;
   login: string;
   authenticated: boolean;
   scopes: string[] | null;
