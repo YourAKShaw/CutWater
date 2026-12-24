@@ -100,6 +100,17 @@ import {
   trustedApprovers,
   type ScopePolicy,
 } from "./lib/scopepolicy.ts";
+import { guidance, POLICY_PATH, resolvePolicy } from "./lib/policy.ts";
+import {
+  checkLocalPolicy,
+  checkPullPolicy,
+  orUnknownPolicy,
+  POLICY_EXIT,
+  readRun,
+  recordRun,
+  stalenessOf,
+  type PolicyEvidence,
+} from "./lib/policycheck.ts";
 import { readText, writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -135,6 +146,10 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  policy status [--issue N]         the repository policy, as the agent must follow it
+  policy pin|check --issue N        note the policy a task starts with; check local changes
+  policy refresh --issue N          accept a changed policy; gated
+  policy verify-pr --pr N           check a pull request (advisory)
   scope setup --approver LOGIN      name a person who may approve file scopes
   scope plan --issue N --data FILE --out FILE
                                     propose the files an issue may change
@@ -554,6 +569,142 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
       : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`,
   );
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+
+/** `policy …`: the repository policy on the default branch (ADR 0016). Nothing on GitHub is written. */
+async function cmdPolicy(env: Env, sub: string | undefined): Promise<number> {
+  if (sub === undefined || !["status", "pin", "check", "refresh", "verify-pr"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: policy status [--issue N] | policy pin --issue N | policy check --issue N | policy refresh --issue N [--yes policy-refresh] | policy verify-pr --pr N",
+    );
+  await requireAuth(env);
+  const repo = (await pinned(env, { requireRepo: true })).repo as string;
+  const branch = (await repoView(env.ctx, repo))?.defaultBranch;
+  if (!branch) throw new CutwaterError("NOT_FOUND", "The default branch is unknown");
+  const issue = intFlag(env.args, "issue");
+
+  if (sub === "check" || sub === "verify-pr") {
+    const pr = intFlag(env.args, "pr");
+    if (sub === "check" ? issue === null : pr === null)
+      throw new CutwaterError(
+        "USAGE",
+        sub === "check" ? "policy check needs --issue N" : "policy verify-pr needs --pr N",
+      );
+    const target = { repository: repo, issue, pr };
+    let result =
+      pr === null || sub === "check"
+        ? await orUnknownPolicy({ ...target, pr: null, enforcement: "local" }, () =>
+            checkLocalPolicy(env.ctx, { repo, issue: issue as number, branch, root: env.root }),
+          )
+        : await orUnknownPolicy({ ...target, enforcement: "advisory" }, () =>
+            checkPullPolicy(env.ctx, repo, pr, branch),
+          );
+    if (boolFlag(env.args, "strict"))
+      result = {
+        ...result,
+        status: "UNENFORCED",
+        remediation: `Strict mode needs a verifier outside the agent's control and a required check; neither exists yet. Without --strict the result is ${result.status}.`,
+      };
+    print(env.out, result, () => humanPolicy(result));
+    return POLICY_EXIT[result.status];
+  }
+
+  const snapshot = await resolvePolicy(env.ctx, repo, branch);
+  const run = issue === null ? null : await readRun(env.ctx, repo, issue);
+  if (snapshot === null) {
+    const state = run === null ? "NOT_CONFIGURED" : "UNKNOWN";
+    print(env.out, { state, run }, () =>
+      run === null
+        ? `➖ No policy: ${POLICY_PATH} does not exist on ${branch}`
+        : `❔ The policy this task started with is gone from ${branch}; ask the maintainer`,
+    );
+    return POLICY_EXIT[state];
+  }
+  const stale = stalenessOf(run, snapshot);
+  const rules = guidance(snapshot);
+  const changes = stale
+    ? [
+        ...stale.diff.tightened.map((line) => `   + stricter: ${line}`),
+        ...stale.diff.loosened.map((line) => `   - looser: ${line}`),
+        ...(stale.problem ? [`   ⚠️  ${stale.problem}`] : []),
+      ]
+    : [];
+  if (sub === "status") {
+    const pin = run === null ? "none" : stale ? "stale" : "current";
+    print(env.out, { state: "ADVISORY", pin, snapshot, stale, guidance: rules }, () =>
+      [
+        "📜 Policy: advisory. GitHub does not block a merge because of it.",
+        ...rules.map((line) => `   ${line}`),
+        ...(issue === null ? [] : [`   Pin for #${issue}: ${pin}`]),
+        ...changes,
+      ].join("\n"),
+    );
+    return stale ? EXIT.CONFLICT : EXIT.OK;
+  }
+  if (issue === null) throw new CutwaterError("USAGE", `policy ${sub} needs --issue N`);
+  if (sub === "pin" && stale !== null)
+    throw new CutwaterError(
+      "CONFLICT",
+      `#${issue} is pinned to another policy`,
+      undefined,
+      `Run \`cw policy refresh --issue ${issue}\``,
+    );
+  if (sub === "refresh" && run === null)
+    throw new CutwaterError(
+      "USAGE",
+      `#${issue} has no pin; run \`cw policy pin --issue ${issue}\``,
+    );
+  if (sub === "refresh" && stale !== null) {
+    if (stale.problem !== null) throw new CutwaterError("CONFLICT", stale.problem);
+    if (!approvals(env.args)?.has("policy-refresh") && !env.ctx.dryRun) {
+      print(env.out, { status: "needs-confirmation", stale, guidance: rules }, () =>
+        [
+          `🔒 The policy changed since #${issue} started:`,
+          ...(changes.length > 0 ? changes : ["   only the formatting"]),
+          "   Show this to the user, then re-run with --yes policy-refresh.",
+        ].join("\n"),
+      );
+      return EXIT.NEEDS_CONFIRMATION;
+    }
+  }
+  const next =
+    run === null || stale !== null
+      ? await recordRun(env.ctx, repo, issue, run, snapshot, now())
+      : run;
+  const status = env.ctx.dryRun
+    ? "dry-run"
+    : next === run
+      ? "unchanged"
+      : `${sub}ed`.replace("pined", "pinned");
+  print(env.out, { status, run: next, guidance: rules }, () =>
+    [
+      `📌 #${issue}: ${status}`,
+      ...rules.map((line) => `   ${line}`),
+      ...(stale ? [`   Next: cw policy check --issue ${issue}`] : []),
+    ].join("\n"),
+  );
+  return EXIT.OK;
+}
+
+function humanPolicy(result: PolicyEvidence): string {
+  const mark = result.status === "PASS" ? "✅" : result.status === "NOT_CONFIGURED" ? "➖" : "🔒";
+  return [
+    `${mark} Policy check (${result.enforcement}): ${result.status}`,
+    ...(result.policy
+      ? [
+          `   Policy: revision ${result.revision}, sha256 ${result.policy.policySha256.slice(0, 12)}`,
+        ]
+      : []),
+    ...(result.baseSha
+      ? [`   Compared: ${result.baseSha.slice(0, 7)} → ${result.headSha?.slice(0, 7) ?? "?"}`]
+      : []),
+    ...result.ruleResults.flatMap((rule) => [
+      `   ${rule.status} ${rule.ruleId}`,
+      ...rule.evidence.map((line) => `      ${line}`),
+    ]),
+    `   ${result.remediation}`,
+  ].join("\n");
 }
 
 /** `scope …`: the approved file scope of an issue (ADR 0015). Only `setup` writes, and only the manifest. */
@@ -1437,6 +1588,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "policy":
+      return cmdPolicy(env, sub);
     case "scope":
       return cmdScope(env, sub);
     case "merge-guard":

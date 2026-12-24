@@ -73,6 +73,9 @@ References never link to each other, because agents sometimes preview files part
 | `lib/changedpaths.ts` | Every path that differs from the base, read-only |
 | `lib/scopepolicy.ts` | The file scope of an issue and the comments that approve it |
 | `lib/scopecheck.ts` | The verdict for local changes and for a pull request ([ADR 0015](adr/0015-file-scope-guard.md)) |
+| `lib/policy.ts` | The repository policy: strict parsing, the snapshot, guidance and rule changes |
+| `lib/dependencies.ts` | The rule that finds new direct npm packages; pure |
+| `lib/policycheck.ts` | The verdict for local changes and pull requests, and the record per task ([ADR 0016](adr/0016-policy-snapshot.md)) |
 | `lib/seed.ts` | The approved first batch of issues: checked together, created with stable keys |
 | `lib/board.ts` | The board section of `cw status`: counts, your cards, drift from labels |
 | `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |

@@ -45,6 +45,10 @@ export interface FakeRepo {
   >;
   tree?: { path: string; mode: string }[];
   truncated?: boolean;
+  /** Files by commit, for the trees and blobs APIs. */
+  trees?: Record<string, Record<string, string>>;
+  /** Head commit of the default branch. */
+  commit?: string;
 }
 
 export interface FakeProjectField {

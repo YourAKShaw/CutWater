@@ -256,8 +256,26 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
     const repo = state.repos[match[1]];
     if (!repo) return fail("HTTP 404: Not Found");
     const rest = match[2];
+    if (method === "GET" && rest.startsWith("commits/"))
+      return json({ sha: repo.commit ?? "c".repeat(40) });
+    if (method === "GET" && rest.startsWith("compare/"))
+      return json({ merge_base_commit: { sha: "base" } });
+    if (method === "GET" && rest.startsWith("git/blobs/"))
+      return json({
+        encoding: "base64",
+        content: Buffer.from(rest.slice(10), "hex").toString("base64"),
+      });
+    const files = repo.trees?.[/^git\/trees\/(\w+)/.exec(rest)?.[1]];
+    if (method === "GET" && files)
+      return json({
+        truncated: false,
+        tree: Object.entries(files).map(([path, text]) => ({
+          ...{ path, mode: "100644", type: "blob" },
+          sha: Buffer.from(text).toString("hex"),
+        })),
+      });
     if (method === "GET" && rest.startsWith("contents/")) {
-      const text = repo.contents?.[rest.slice("contents/".length)];
+      const text = repo.contents?.[rest.slice("contents/".length).split("?")[0]];
       return text === undefined
         ? fail("HTTP 404: Not Found")
         : json({ encoding: "base64", content: Buffer.from(text).toString("base64") });
