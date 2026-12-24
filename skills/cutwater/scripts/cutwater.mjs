@@ -1712,7 +1712,7 @@ import { join as join5 } from "node:path";
 import { join as join4 } from "node:path";
 
 // src/version.ts
-var VERSION = "0.1.0";
+var VERSION = "0.2.0";
 var SCHEMA_VERSIONS = [1, 2];
 var MANIFEST_PATH = ".github/cutwater.json";
 var MANIFEST_SCHEMA_URL = "https://raw.githubusercontent.com/YourAKShaw/CutWater/main/skills/cutwater/assets/manifest.schema.json";

@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+Highlights: an optional GitHub Projects board, issues created only through the helper, work as your own GitHub App bot, and opt-in guards for merges, files and repository rules. The guards say whether GitHub enforces them; most are advisory.
+
+**Upgrading from 0.1.0:** replace the skill folder. A repository that was set up with 0.1.0 stays fully set up and its manifest stays valid. The next `cw plan` offers the four issue forms as updates, each with a diff and a yes. The manifest changes to schema version 2 only when you choose a new feature such as Projects. Helpers of version 0.1.0 cannot read that version, so update every machine that works on the repository first.
+
 ### Added
 
 - One reference for the Projects board, with setup, columns, web-UI steps, tokens and troubleshooting. The skill description now names the board ([#20](https://github.com/YourAKShaw/CutWater/issues/20)).
@@ -75,5 +81,6 @@ Initial release.
 
 - The gitmoji regex now uses escapes instead of literal invisible characters.
 
-[Unreleased]: https://github.com/YourAKShaw/CutWater/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/YourAKShaw/CutWater/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/YourAKShaw/CutWater/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/YourAKShaw/CutWater/releases/tag/v0.1.0
