@@ -162,6 +162,8 @@ export interface PrBodyInput {
   screenshots?: string[];
   notVerified: string[];
   related?: number[];
+  /** The `👤 Running as …` lines of this task, when some actions could not run as the bot. */
+  identity?: string[];
 }
 
 export const PR_CHECKLIST = [
@@ -213,6 +215,8 @@ export function renderPrBody(input: PrBodyInput): string {
     lines.push("## Screenshots", "", ...input.screenshots.map((shot) => shot.trim()), "");
   }
   lines.push("## Not verified", "", ...input.notVerified.map((item) => `- ${item.trim()}`), "");
+  if (input.identity && input.identity.length > 0)
+    lines.push("## Run as the user", "", ...input.identity.map((item) => `- ${item.trim()}`), "");
   lines.push("## Checklist", "", ...PR_CHECKLIST.map((item) => `- [x] ${item}`));
   const body = `${lines.join("\n")}\n`;
   assertNoSecrets(body);

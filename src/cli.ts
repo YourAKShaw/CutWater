@@ -79,6 +79,7 @@ import { syncProject, type SyncResult } from "./lib/sync.ts";
 import { formatBoard } from "./lib/board.ts";
 import { createSeeds, prepareSeeds, SETUP_KEY, validateSeeds } from "./lib/seed.ts";
 import { botConfigPath, botGuide, loadBotConfig, mintToken, verifyBot } from "./lib/bot.ts";
+import { isBotToken, type BotSession } from "./lib/identity.ts";
 import { readText, writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -279,6 +280,36 @@ async function pinned(
   }
   env.ctx.repo = repo;
   return { repo, originRepo: info.originRepo };
+}
+
+/** The bot session the manifest asks for; tokens are minted only when a call needs one. */
+function botSession(root: string): BotSession | null {
+  const manifest = readManifest(root).manifest;
+  if (manifest?.choices.identity !== "bot" || manifest.bot === undefined) return null;
+  // A person may choose their own account on this machine; the helper never does it for them.
+  if (process.env.CUTWATER_IDENTITY === "user") return null;
+  const { bot, repo, project } = manifest;
+  let token: Promise<string> | null = null;
+  const mint = async () => {
+    const given = process.env.GH_TOKEN;
+    if (isBotToken(given)) return given;
+    const config = loadBotConfig();
+    if (config === null)
+      throw new CutwaterError(
+        "AUTH",
+        `This repository acts as ${bot.login}, but this machine has no App settings`,
+        undefined,
+        "Follow `cw bot guide`, or set CUTWATER_IDENTITY=user to act as yourself on this machine",
+      );
+    return mintToken(config, repo);
+  };
+  return {
+    bot,
+    token: () => (token ??= mint()),
+    ownerIsOrg: project ? project.ownerType === "organization" : null,
+    announced: new Set(),
+    announce: (line) => void process.stderr.write(`${line}\n`),
+  };
 }
 
 async function requireAuth(env: Env): Promise<AuthInfo> {
@@ -1064,6 +1095,7 @@ async function run(argv: string[]): Promise<number> {
   const ctx = createContext({ cwd, dryRun: boolFlag(args, "dry-run") });
   const info = await gitInfo(ctx);
   const env: Env = { ctx, args, out, root: info.root ?? cwd };
+  ctx.session = botSession(env.root);
 
   switch (command) {
     case "preflight": {

@@ -426,6 +426,60 @@ function operationOf(body) {
   return null;
 }
 
+// src/lib/identity.ts
+var ACTION_CLASSES = {
+  issues: { does: "work on issues, labels and reactions", permission: "issues: write" },
+  pulls: { does: "read pull requests", permission: "pull_requests: write" },
+  contents: { does: "read the repository", permission: "contents: write" },
+  runs: { does: "read CI runs and logs", permission: "actions: read" },
+  ruleset: { does: "manage rulesets", permission: "administration: write" },
+  projects: { does: "use Projects", permission: "organization_projects: write" },
+  repoCreate: { does: "create a repository for you", permission: null },
+  session: { does: "report who is signed in", permission: null }
+};
+function actionClassOf(args) {
+  const [noun = "", verb = ""] = args;
+  if (noun === "project") return "projects";
+  if (noun === "api" && args.includes("graphql")) return "projects";
+  if (noun === "api") {
+    const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+    if (path.includes("/rulesets")) return "ruleset";
+    if (/\/pulls(\/|\?|$)/.test(path)) return "pulls";
+    if (/\/(issues|labels|milestones)(\/|\?|$)/.test(path)) return "issues";
+    if (path.includes("/actions/")) return "runs";
+    return args.includes("user") ? "session" : "contents";
+  }
+  if (noun === "repo" && verb === "create") return "repoCreate";
+  if (noun === "issue" || noun === "label") return "issues";
+  if (noun === "pr") return "pulls";
+  if (noun === "run") return "runs";
+  if (noun === "repo") return "contents";
+  return "session";
+}
+function resolveIdentity(action, ownerIsOrg) {
+  if (action === "projects" && !ownerIsOrg)
+    return {
+      identity: "user",
+      reason: "use Projects owned by a personal account",
+      doc: "https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps"
+    };
+  if (action === "repoCreate")
+    return {
+      identity: "user",
+      reason: "create a repository that they are not installed on yet",
+      doc: "https://docs.github.com/en/rest/authentication/endpoints-available-for-github-app-installation-access-tokens"
+    };
+  return { identity: "bot", reason: null, doc: null };
+}
+function fallbackLine(login, resolution) {
+  return `👤 Running as ${login}: bots can't ${resolution.reason} (${resolution.doc})`;
+}
+function permissionGap(action, login) {
+  const { permission } = ACTION_CLASSES[action];
+  return permission === null ? null : `Grant ${login} the permission "${permission}" in the App's settings, then accept it in the installation. It is not run as you instead: the bot could do this.`;
+}
+var isBotToken = (token) => token?.startsWith("ghs_") === true;
+
 // src/lib/exec.ts
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -478,6 +532,7 @@ function createContext(overrides = {}) {
     viewer: null,
     projectIds: /* @__PURE__ */ new Set(),
     projectFieldIds: /* @__PURE__ */ new Set(),
+    session: null,
     planned: [],
     retryBaseMs: envBase !== void 0 && envBase !== "" ? Number(envBase) : DEFAULT_RETRY_BASE_MS,
     logFile: process.env.CUTWATER_LOG ?? null,
@@ -819,6 +874,34 @@ function isReplaySafe(cmd, args, input) {
   return false;
 }
 var sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms));
+var AS_USER = { GH_TOKEN: "", GITHUB_TOKEN: "" };
+async function accountFor(ctx, args) {
+  const { session } = ctx;
+  if (session === null || args[0] === "--version") return { identity: null, env: {} };
+  const action = actionClassOf(args);
+  if (action === "projects" && session.ownerIsOrg === null) {
+    if (ctx.repo === null) throw new CutwaterError("USAGE", "A Project call needs a repository");
+    const { owner } = await ghJson(ctx, ["api", `repos/${ctx.repo}`]);
+    session.ownerIsOrg = owner.type === "Organization";
+  }
+  const resolution = resolveIdentity(action, session.ownerIsOrg ?? false);
+  if (resolution.identity === "bot")
+    return { identity: "bot", env: { GH_TOKEN: await session.token() } };
+  if (!session.announced.has(action)) {
+    session.announced.add(action);
+    const who = await ctx.runner("gh", ["api", "user"], { cwd: ctx.cwd, env: AS_USER });
+    if (who.code !== 0)
+      throw new CutwaterError(
+        "AUTH",
+        `bots can't ${resolution.reason}, and you are not signed in to gh`,
+        void 0,
+        "Run `gh auth login` with your own account"
+      );
+    const { login } = JSON.parse(who.stdout);
+    session.announce(fallbackLine(login, resolution));
+  }
+  return { identity: "user", env: AS_USER };
+}
 async function run(ctx, cmd, args, opts = {}) {
   assertAllowed(cmd, args, ctx.repo, {
     viewer: ctx.viewer,
@@ -832,11 +915,15 @@ async function run(ctx, cmd, args, opts = {}) {
     log(ctx, { cmd, args, mutating, dryRun: true, skipped: true });
     return { code: 0, stdout: "", stderr: "" };
   }
+  const account = cmd === "gh" ? await accountFor(ctx, args) : { identity: null, env: {} };
   let attempt = 0;
   for (; ; ) {
-    const env = cmd === "gh" && ctx.repo !== null ? { GH_REPO: ctx.repo } : void 0;
+    const env = cmd === "gh" ? { ...account.env, ...ctx.repo !== null ? { GH_REPO: ctx.repo } : {} } : void 0;
     const result = await ctx.runner(cmd, args, { cwd: ctx.cwd, input: opts.input, env });
-    log(ctx, { cmd, args, mutating, dryRun: ctx.dryRun, code: result.code, attempt });
+    log(ctx, {
+      ...{ cmd, args, mutating, dryRun: ctx.dryRun, code: result.code, attempt },
+      ...account.identity === null ? {} : { identity: account.identity }
+    });
     if (result.code === 0) return result;
     if (result.code === 127) {
       throw new CutwaterError(
@@ -872,7 +959,7 @@ async function run(ctx, cmd, args, opts = {}) {
         status: failure.status,
         stderr: result.stderr.trim().slice(0, 2e3)
       },
-      remediationFor(result.stderr, failure, args) ?? void 0
+      (account.identity === "bot" && failure.code === "SCOPE" ? permissionGap(actionClassOf(args), ctx.session?.bot.login ?? "the bot") : null) ?? remediationFor(result.stderr, failure, args) ?? void 0
     );
   }
 }
@@ -3926,6 +4013,8 @@ function renderPrBody(input) {
     lines.push("## Screenshots", "", ...input.screenshots.map((shot) => shot.trim()), "");
   }
   lines.push("## Not verified", "", ...input.notVerified.map((item) => `- ${item.trim()}`), "");
+  if (input.identity && input.identity.length > 0)
+    lines.push("## Run as the user", "", ...input.identity.map((item) => `- ${item.trim()}`), "");
   lines.push("## Checklist", "", ...PR_CHECKLIST.map((item) => `- [x] ${item}`));
   const body = `${lines.join("\n")}
 `;
@@ -5894,6 +5983,34 @@ async function pinned(env, opts) {
   env.ctx.repo = repo;
   return { repo, originRepo: info.originRepo };
 }
+function botSession(root) {
+  const manifest = readManifest(root).manifest;
+  if (manifest?.choices.identity !== "bot" || manifest.bot === void 0) return null;
+  if (process.env.CUTWATER_IDENTITY === "user") return null;
+  const { bot, repo, project } = manifest;
+  let token = null;
+  const mint = async () => {
+    const given = process.env.GH_TOKEN;
+    if (isBotToken(given)) return given;
+    const config = loadBotConfig();
+    if (config === null)
+      throw new CutwaterError(
+        "AUTH",
+        `This repository acts as ${bot.login}, but this machine has no App settings`,
+        void 0,
+        "Follow `cw bot guide`, or set CUTWATER_IDENTITY=user to act as yourself on this machine"
+      );
+    return mintToken(config, repo);
+  };
+  return {
+    bot,
+    token: () => token ??= mint(),
+    ownerIsOrg: project ? project.ownerType === "organization" : null,
+    announced: /* @__PURE__ */ new Set(),
+    announce: (line) => void process.stderr.write(`${line}
+`)
+  };
+}
 async function requireAuth(env) {
   const auth = await authInfo(env.ctx);
   if (!auth.installed) throw new CutwaterError("AUTH", "GitHub CLI (gh) is not installed");
@@ -6646,6 +6763,7 @@ async function run2(argv) {
   const ctx = createContext({ cwd, dryRun: boolFlag(args, "dry-run") });
   const info = await gitInfo(ctx);
   const env = { ctx, args, out, root: info.root ?? cwd };
+  ctx.session = botSession(env.root);
   switch (command) {
     case "preflight": {
       const needs = stringFlag(args, "needs");

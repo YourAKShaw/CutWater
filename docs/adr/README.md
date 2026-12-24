@@ -14,3 +14,4 @@
 | [0010](0010-github-projects.md) | Opt-in GitHub Projects as a one-way projection of labels |
 | [0011](0011-crash-safe-issue-creation.md) | Crash-safe issue creation through journaled intents |
 | [0012](0012-bot-identity.md) | The agent acts as a GitHub App bot of the user's own |
+| [0013](0013-identity-per-action.md) | The bot by default; the user only for calls GitHub closes to Apps |

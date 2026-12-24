@@ -114,6 +114,8 @@ Copy this checklist into your working notes for each task. Full rules and body s
 
 PRs open as **drafts** and become ready only when the work is done and every check on the head commit passed, so review bots run once per round. Changes requested: `gh pr ready --undo` first, then push fixes, then ready again.
 
+With a recorded bot, the helper runs as the bot and announces each call that only the user can make (`👤 Running as …`). Run your own `gh` and `git push` as the bot too, and never switch the session to the user: [security.md](references/security.md) → Bot identity.
+
 Every `gh` command passes `--repo <owner/name>` from preflight.
 
 ## Interruptions

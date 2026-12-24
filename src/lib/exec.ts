@@ -17,6 +17,14 @@
  *   line, which the idempotency tests use to count mutations.
  */
 import { GRAPHQL, operationOf, type GraphqlName } from "./graphql.ts";
+import {
+  actionClassOf,
+  fallbackLine,
+  permissionGap,
+  resolveIdentity,
+  type BotSession,
+  type Identity,
+} from "./identity.ts";
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { CutwaterError, classifyGhFailure, remediationFor } from "./errors.ts";
@@ -96,6 +104,8 @@ export interface ExecContext {
   projectIds: Set<string>;
   /** Field node ids read from a verified Project; only their options may be changed. */
   projectFieldIds: Set<string>;
+  /** Set when the repository chose to act as a bot; decides the account per call. */
+  session: BotSession | null;
   /** Mutating commands skipped because of dry-run. */
   planned: PlannedCommand[];
   /** Base delay for retries in milliseconds. */
@@ -118,6 +128,7 @@ export function createContext(overrides: Partial<ExecContext> = {}): ExecContext
     viewer: null,
     projectIds: new Set(),
     projectFieldIds: new Set(),
+    session: null,
     planned: [],
     retryBaseMs: envBase !== undefined && envBase !== "" ? Number(envBase) : DEFAULT_RETRY_BASE_MS,
     logFile: process.env.CUTWATER_LOG ?? null,
@@ -581,6 +592,41 @@ export function isReplaySafe(cmd: string, args: string[], input?: string): boole
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** An empty GH_TOKEN makes gh use the user's own stored login. */
+const AS_USER = { GH_TOKEN: "", GITHUB_TOKEN: "" };
+
+/** The account for one gh call and the environment that selects it. */
+async function accountFor(
+  ctx: ExecContext,
+  args: string[],
+): Promise<{ identity: Identity | null; env: Record<string, string> }> {
+  const { session } = ctx;
+  if (session === null || args[0] === "--version") return { identity: null, env: {} };
+  const action = actionClassOf(args);
+  if (action === "projects" && session.ownerIsOrg === null) {
+    if (ctx.repo === null) throw new CutwaterError("USAGE", "A Project call needs a repository");
+    const { owner } = await ghJson<{ owner: { type: string } }>(ctx, ["api", `repos/${ctx.repo}`]);
+    session.ownerIsOrg = owner.type === "Organization";
+  }
+  const resolution = resolveIdentity(action, session.ownerIsOrg ?? false);
+  if (resolution.identity === "bot")
+    return { identity: "bot", env: { GH_TOKEN: await session.token() } };
+  if (!session.announced.has(action)) {
+    session.announced.add(action);
+    const who = await ctx.runner("gh", ["api", "user"], { cwd: ctx.cwd, env: AS_USER });
+    if (who.code !== 0)
+      throw new CutwaterError(
+        "AUTH",
+        `bots can't ${resolution.reason}, and you are not signed in to gh`,
+        undefined,
+        "Run `gh auth login` with your own account",
+      );
+    const { login } = JSON.parse(who.stdout) as { login: string };
+    session.announce(fallbackLine(login, resolution));
+  }
+  return { identity: "user", env: AS_USER };
+}
+
 /** Run an allowlisted command. Mutating gh calls are skipped in dry-run mode. */
 export async function run(
   ctx: ExecContext,
@@ -601,13 +647,20 @@ export async function run(
     return { code: 0, stdout: "", stderr: "" };
   }
 
+  const account = cmd === "gh" ? await accountFor(ctx, args) : { identity: null, env: {} };
   let attempt = 0;
   for (;;) {
     // GH_REPO makes the pinned repository gh's fallback too, so a `-R` that gh
     // reads as another flag's value can never leave it on an ambient repo.
-    const env = cmd === "gh" && ctx.repo !== null ? { GH_REPO: ctx.repo } : undefined;
+    const env =
+      cmd === "gh"
+        ? { ...account.env, ...(ctx.repo !== null ? { GH_REPO: ctx.repo } : {}) }
+        : undefined;
     const result = await ctx.runner(cmd, args, { cwd: ctx.cwd, input: opts.input, env });
-    log(ctx, { cmd, args, mutating, dryRun: ctx.dryRun, code: result.code, attempt });
+    log(ctx, {
+      ...{ cmd, args, mutating, dryRun: ctx.dryRun, code: result.code, attempt },
+      ...(account.identity === null ? {} : { identity: account.identity }),
+    });
     if (result.code === 0) return result;
     if (result.code === 127) {
       throw new CutwaterError(
@@ -645,7 +698,11 @@ export async function run(
         status: failure.status,
         stderr: result.stderr.trim().slice(0, 2000),
       },
-      remediationFor(result.stderr, failure, args) ?? undefined,
+      (account.identity === "bot" && failure.code === "SCOPE"
+        ? permissionGap(actionClassOf(args), ctx.session?.bot.login ?? "the bot")
+        : null) ??
+        remediationFor(result.stderr, failure, args) ??
+        undefined,
     );
   }
 }

@@ -63,8 +63,21 @@ I don't merge — reviewing and merging stays with you. To merge: gh pr merge 57
 With `identity: "bot"`, the agent acts as a GitHub App that the user created, not as the user. Its token lasts an hour and reaches one repository.
 
 - The user creates the App in the browser (`cw bot guide`). The key stays in `~/.config/cutwater/`, readable only by them. Never ask for it, open it or copy it.
-- Mint a token for each command: `GH_TOKEN="$(cw bot token)" gh …`. Never print, store or log it.
-- `cw bot verify` reports missing permissions. Tell the user which one is missing. Do not switch to their account to get around it.
+- The helper picks the account for each call:
+
+  | Action | Runs as |
+  | :--- | :--- |
+  | Issues, labels, reactions, pull requests, repository, CI runs, rulesets | the bot |
+  | Projects owned by an organization | the bot |
+  | Projects owned by a personal account | the user: no App can reach them |
+  | Creating a repository | the user: the bot is not installed on it yet |
+
+- A fallback prints `👤 Running as <login>: bots can't <action> (<doc>)`. Show it to the user, and add it to the `identity` list of the PR body data (or an issue comment if there is no PR). It covers only that action; everything after it runs as the bot again.
+- For your own `gh` calls, mint a token each time: `GH_TOKEN="$(cw bot token)" gh …`. Never print, store or log it.
+- Push as the bot over HTTPS, not through `origin`, which may use the user's SSH key: `git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$(cw bot token)"; }; f' push https://github.com/O/R.git <branch>`. Write the full helper path in place of `cw`. Commits keep the user as author.
+- If the user lacks a scope for a fallback, the error names the fix, for example `gh auth refresh -s project`.
+- A permission the App could be granted is a gap, not a fallback. The error names it: tell the user, and do not switch to their account to get around it.
+- A machine without the App settings stops. `CUTWATER_IDENTITY=user` is the user's choice to make, never yours.
 - With `identity: "user"`, everything runs as the user. That is their recorded choice; do not ask again.
 
 ## Scaffolded workflow hygiene
