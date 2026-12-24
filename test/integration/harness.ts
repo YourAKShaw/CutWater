@@ -5,7 +5,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { newRepo, newState, type FakeState } from "../fake-gh/fake-github.mjs";
+import { handle, newRepo, newState, type FakeState } from "../fake-gh/fake-github.mjs";
+import type { Manifest } from "../../src/lib/manifest.ts";
 import { tempDir, writeFiles } from "../helpers.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -18,12 +19,23 @@ export interface Fixture {
   github: { repo?: Record<string, unknown>; orgDotGithub?: Record<string, string[]> };
   files: Record<string, string>;
   generate?: boolean;
+  /** GitHub Projects state; see sandbox/README.md. */
+  project?: {
+    state: "none" | "unrecorded" | "recorded" | "deleted";
+    /** Status columns of a board made by hand. */
+    status?: string[];
+    issues?: { title: string; labels: string[]; status: string; priority: string }[];
+  };
   expected: {
     classification: string;
     items: Record<string, string>;
     orgDefaultsPending?: string[];
     planConflicts?: string[];
     secondRunNoChanges?: boolean;
+    /** Project actions planned when the user turns Projects on. */
+    projectPlan?: string[];
+    /** Issues on the board that disagree with their labels. */
+    driftCount?: number;
   };
 }
 
@@ -130,6 +142,69 @@ export function prepare(
   const planned = w.cli(["plan", "--answers", answers, "--out", plan, "--json"]);
   if (planned.code !== 0) throw new Error(`plan failed: ${planned.stdout}${planned.stderr}`);
   return { answers, plan };
+}
+
+export const BOARD = "Demo board";
+export const PROJECT_GATES =
+  "project-create,project-adopt,project-link,project-field-options:status";
+
+/** Turn Projects on in the answers, as the interview would. */
+export const chooseProject = (answers: Record<string, unknown>, extra: object = {}) =>
+  void (answers.project = {
+    ...{ enabled: true, mode: "create", title: BOARD, owner: "octocat", seed: false },
+    ...{ fields: ["status", "priority"], ...extra },
+  });
+
+/** The world of a `project-*` fixture: its files, its board and the issues on it. */
+export function projectWorld(fixture: Fixture): World {
+  const w = world({ remote: fixture.remote, files: fixture.files, github: fixture.github });
+  w.setState((state) => void (state.scopes = ["repo", "workflow", "project"]));
+  const { project } = fixture;
+  if (project === undefined || project.state === "none") return w;
+  const owner = ["--owner", "octocat"];
+  if (project.state === "unrecorded") {
+    w.setState((state) => {
+      handle(state, ["project", "create", ...owner, "--title", BOARD]);
+      handle(state, ["project", "link", "1", ...owner, "--repo", "octocat/demo"]);
+      const status = state.projects.octocat?.[0]?.fields.find((field) => field.name === "Status");
+      if (status) status.options = (project.status ?? []).map((name) => ({ id: name, name }));
+    });
+    return w;
+  }
+  const files = prepare(w, chooseProject);
+  const done = (args: string[]) => {
+    const result = w.cli(args);
+    if (result.code !== 0) throw new Error(`${args[0]} failed: ${result.stdout}${result.stderr}`);
+  };
+  done(["apply", "--plan", files.plan, "--yes", "none"]);
+  done(["project", "ensure", "--plan", files.plan, "--yes", PROJECT_GATES]);
+  const manifest = JSON.parse(
+    readFileSync(join(w.root, ".github/cutwater.json"), "utf8"),
+  ) as Manifest;
+  w.setState((state) => {
+    const board = state.projects.octocat?.[0];
+    const fields = manifest.project?.fields;
+    if (!board || !fields?.status || !fields.priority) throw new Error("the board is incomplete");
+    for (const [index, issue] of (project.issues ?? []).entries()) {
+      const number = index + 1;
+      state.repos["octocat/demo"]?.issues.push({
+        ...{ number, title: issue.title, state: "OPEN" },
+        url: `https://github.com/octocat/demo/issues/${number}`,
+        labels: issue.labels.map((name) => ({ name })),
+      });
+      board.items.push({
+        id: `PVTI_${number}`,
+        contentUrl: `https://github.com/octocat/demo/issues/${number}`,
+        fieldValues: {
+          [fields.status.id]: (fields.status.options as Record<string, string>)[issue.status] ?? "",
+          [fields.priority.id]:
+            (fields.priority.options as Record<string, string>)[issue.priority] ?? "",
+        },
+      });
+    }
+    if (project.state === "deleted") state.projects.octocat = [];
+  });
+  return w;
 }
 
 export const MUTATING = (args: string[]) =>

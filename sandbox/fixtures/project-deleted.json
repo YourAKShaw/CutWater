@@ -1,0 +1,31 @@
+{
+  "description": "Set up with a board that somebody deleted; the manifest still names it.",
+  "remote": "octocat/demo",
+  "github": {},
+  "files": {
+    "package.json": "{\"name\":\"demo\",\"scripts\":{\"test\":\"node --test\"}}\n",
+    "src/index.js": "export {};\n"
+  },
+  "project": {
+    "state": "deleted",
+    "issues": [
+      {
+        "title": "✨ feat: add search",
+        "labels": [
+          "type: feat",
+          "priority: p1",
+          "status: in-progress"
+        ],
+        "status": "inProgress",
+        "priority": "p1"
+      }
+    ]
+  },
+  "expected": {
+    "classification": "partially-set-up",
+    "items": {
+      "A18": "fail"
+    },
+    "driftCount": 0
+  }
+}
