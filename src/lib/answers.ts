@@ -7,6 +7,7 @@
  * grouped round (see references/interview.md); this module only supplies
  * the defaults and checks the result.
  */
+import { botListProblems } from "./botlist.ts";
 import { CutwaterError } from "./errors.ts";
 import { STACKS, stackProfile, type Detection, type Stack } from "./detect.ts";
 import { labelName } from "./labels.ts";
@@ -80,6 +81,8 @@ export interface Answers {
   commitMode: "direct" | "pr";
   emojiLabels: boolean;
   acceptOrgDefaults: boolean;
+  /** The maintainer's own bots (`my-app[bot]`), trusted by `cw read`. Missing keeps the recorded list. */
+  trustedBots?: string[];
 }
 
 export interface DefaultsInput {
@@ -236,6 +239,7 @@ export function validateAnswers(input: unknown): Answers {
       seed: false,
     };
   }
+  if (a.trustedBots !== undefined) problems.push(...botListProblems("trustedBots", a.trustedBots));
   if (a.project !== undefined) problems.push(...projectProblems(a.project, a.repo));
   if (problems.length > 0) {
     throw new CutwaterError("VALIDATION", `answers.json is invalid: ${problems.join("; ")}`, {

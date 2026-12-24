@@ -57,6 +57,7 @@ import { ensureRuleset, findRuleset } from "./lib/ruleset.ts";
 import { formatMerged, formatRead, readMerged, readRunLog, readThread } from "./lib/read.ts";
 import { scanSecrets } from "./lib/secrets.ts";
 import { lintTitle, TRACKERS, type Tracker } from "./lib/title.ts";
+import { loadTrust } from "./lib/trust.ts";
 import { writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -689,6 +690,7 @@ async function run(argv: string[]): Promise<number> {
               sub as "issue" | "pr",
               Number(target),
               boolFlag(args, "include-untrusted"),
+              loadTrust(env.root),
             );
       print(out, result, () => formatRead(result));
       return EXIT.OK;

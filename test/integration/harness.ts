@@ -92,6 +92,8 @@ export function world(
           FAKE_GH_STATE: statePath,
           FAKE_GH_LOG: ghLogPath,
           CUTWATER_LOG: logPath,
+          // Never read the developer's own cutwater config in tests.
+          XDG_CONFIG_HOME: meta,
           CUTWATER_RETRY_BASE_MS: "0",
           CUTWATER_NOW: "2026-11-10T12:00:00Z",
         },

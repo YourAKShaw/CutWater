@@ -9,6 +9,7 @@
  */
 import { join } from "node:path";
 import type { Answers } from "./answers.ts";
+import { botListProblems } from "./botlist.ts";
 import { readText } from "./fsutil.ts";
 import { MANIFEST_PATH, MANIFEST_SCHEMA_URL, SCHEMA_VERSIONS } from "../version.ts";
 
@@ -81,6 +82,8 @@ export interface Manifest {
     copyrightHolder?: string;
     maintainer?: string;
     securityContact?: string;
+    /** v2 only. The maintainer's own bots, trusted by `cw read`. */
+    trustedBots?: string[];
   };
   applied: {
     files: Record<string, ManifestFile>;
@@ -109,7 +112,10 @@ const CHOICE_KEYS = new Set([
   "copyrightHolder",
   "maintainer",
   "securityContact",
+  "trustedBots",
 ]);
+/** Choices that only a v2 manifest may hold; choosing one upgrades the manifest. */
+const V2_CHOICES = ["project", "trustedBots"] as const;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -191,10 +197,11 @@ export function validateManifest(value: unknown): string[] {
     ) {
       errors.push("choices.projectsBoard must be a string or null");
     }
-    if ("project" in choices) {
-      if (!v2) errors.push("choices.project needs schemaVersion 2");
-      errors.push(...validateProjectChoice(choices.project));
-    }
+    for (const key of V2_CHOICES)
+      if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
+    if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
+    if ("trustedBots" in choices)
+      errors.push(...botListProblems("choices.trustedBots", choices.trustedBots));
   }
 
   const applied = value.applied;
@@ -397,8 +404,14 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
     Object.entries(input.files).sort(([a], [b]) => a.localeCompare(b)),
   );
   const project = input.project ?? input.previous?.project;
-  const v2 = project !== undefined || input.previous?.schemaVersion === 2;
   const choices = choicesFrom(input.answers);
+  // An answers file that does not mention the list keeps the recorded one; [] clears it.
+  const trustedBots = input.answers.trustedBots ?? input.previous?.choices.trustedBots ?? [];
+  if (trustedBots.length > 0) choices.trustedBots = [...trustedBots];
+  const v2 =
+    project !== undefined ||
+    input.previous?.schemaVersion === 2 ||
+    V2_CHOICES.some((key) => choices[key] !== undefined);
   if (v2) {
     // v2 records the Project choice in its own shape and drops the v1 field.
     const fromAnswers = input.answers.project;
