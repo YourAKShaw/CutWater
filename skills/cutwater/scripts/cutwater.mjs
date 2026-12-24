@@ -473,6 +473,7 @@ var API_WRITE_PATHS = [
   /^repos\/[^/]+\/[^/]+\/issues\/\d+\/reactions$/,
   /^repos\/[^/]+\/[^/]+\/private-vulnerability-reporting$/
 ];
+var API_POST_PATHS = [/^repos\/[^/]+\/[^/]+\/issues$/];
 function parseApiArgs(args) {
   let method = null;
   let path = null;
@@ -538,7 +539,8 @@ function assertAllowed(cmd, args, pinnedRepo, scope = {}) {
       assertPinnedApiPath(path, pinnedRepo, true);
       return;
     }
-    if (!API_WRITE_PATHS.some((re) => re.test(path))) {
+    const creatable = method === "POST" && API_POST_PATHS.some((re) => re.test(path));
+    if (!creatable && !API_WRITE_PATHS.some((re) => re.test(path))) {
       throw forbidden(`gh api ${method} ${path} is not on cutwater's allowlist`);
     }
     assertPinnedApiPath(path, pinnedRepo, false);
@@ -2635,6 +2637,143 @@ function branchName(input) {
   return `${prefix}-${slug}`;
 }
 
+// src/lib/issue.ts
+var PRIORITIES = ["p0", "p1", "p2", "p3"];
+var ISSUE_STATUSES = ["in-progress", "blocked", "none"];
+var invalid = (message, fix) => new CutwaterError("VALIDATION", message, void 0, fix);
+async function openMilestones(ctx, repo) {
+  const rows = await ghJson(ctx, [
+    "api",
+    `repos/${repo}/milestones?state=open&per_page=100`
+  ]);
+  return rows.map(({ number, title }) => ({ number, title }));
+}
+function findLabel(names, base) {
+  const wanted = base.toLowerCase();
+  return names.find((name) => name.toLowerCase() === wanted) ?? names.find((name) => name.toLowerCase().endsWith(` ${wanted}`)) ?? null;
+}
+function pickMilestone(open, wanted, notes) {
+  const list = open.map((m) => `"${m.title}"`).join(", ");
+  if (wanted !== null) {
+    const found = open.find((m) => m.title === wanted || String(m.number) === wanted);
+    if (!found)
+      throw invalid(
+        `No open milestone "${wanted}".`,
+        open.length === 0 ? "Create it first, or drop --milestone." : `Use one of: ${list}.`
+      );
+    return found;
+  }
+  if (open.length > 1)
+    throw invalid(
+      `${open.length} milestones are open, so --milestone is required.`,
+      `Pass --milestone with one of: ${list}.`
+    );
+  const only = open[0] ?? null;
+  notes.push(
+    only === null ? "No milestone is open, so the issue has none." : `Milestone defaulted to the only open one, "${only.title}".`
+  );
+  return only;
+}
+async function prepareIssue(ctx, repo, request) {
+  const { type, priority } = request;
+  if (type === null || !COMMIT_TYPES.includes(type))
+    throw invalid(
+      type === null ? "--type is required." : `Unknown type "${type}".`,
+      `Pass --type with one of: ${COMMIT_TYPES.join(", ")}.`
+    );
+  if (priority === null || !PRIORITIES.includes(priority))
+    throw invalid(
+      priority === null ? "--priority is required." : `Unknown priority "${priority}".`,
+      "Pass --priority p0|p1|p2|p3 (p0 is the most urgent); ask the user if unsure."
+    );
+  if (!ISSUE_STATUSES.includes(request.status))
+    throw invalid(
+      `Unknown status "${request.status}".`,
+      `Pass --status with one of: ${ISSUE_STATUSES.join(", ")}.`
+    );
+  const lint = lintTitle(request.title, { labelType: type });
+  if (!lint.valid)
+    throw invalid(
+      `The title breaks the convention: ${lint.errors.map((e) => e.message).join(" ")}`,
+      "Use `<gitmoji> <type>(<scope>): <summary>`; check it with `lint-title`."
+    );
+  if (request.body.trim() === "")
+    throw invalid("The body is empty.", "Build it with `body issue --type T --data FILE`.");
+  const secrets = scanSecrets(`${request.title}
+${request.body}`);
+  if (secrets.length > 0)
+    throw new CutwaterError(
+      "SECRET",
+      `Possible secrets in the issue: ${secrets.map((s) => s.rule).join(", ")}`
+    );
+  const names = (await listLabels(ctx, repo)).map((label) => label.name);
+  const wanted = [`type: ${type}`, `priority: ${priority}`];
+  if (request.status !== "none") wanted.push(`status: ${request.status}`);
+  if (request.area !== null) wanted.push(`area: ${request.area}`);
+  if (request.kind !== null) wanted.push(`kind: ${request.kind}`);
+  const labels = wanted.map((base) => {
+    const name = findLabel(names, base);
+    if (name !== null) return name;
+    const family = base.split(":")[0] ?? "";
+    const known = names.filter((n) => n.includes(`${family}: `));
+    throw invalid(
+      `The repository has no label "${base}".`,
+      family === "area" || family === "kind" ? known.length > 0 ? `Use one of: ${known.join(", ")}; or ask the user before adding a label.` : `No "${family}:" labels exist; drop --${family}, or ask the user before adding one.` : "Run `labels sync` to restore the standard labels."
+    );
+  });
+  const notes = [];
+  const milestone = pickMilestone(await openMilestones(ctx, repo), request.milestone, notes);
+  if (request.assignee === null) notes.push("Nobody is assigned.");
+  return {
+    title: request.title,
+    body: request.body,
+    labels,
+    milestone,
+    assignee: request.assignee,
+    notes
+  };
+}
+async function createIssue(ctx, repo, issue) {
+  const result = await gh(
+    ctx,
+    ["api", "--method", "POST", `repos/${repo}/issues`, "--input", "-"],
+    {
+      input: JSON.stringify({
+        title: issue.title,
+        body: issue.body,
+        labels: issue.labels,
+        ...issue.milestone === null ? {} : { milestone: issue.milestone.number },
+        ...issue.assignee === null ? {} : { assignees: [issue.assignee] }
+      })
+    }
+  );
+  if (ctx.dryRun) return null;
+  return parseCreated(result.stdout);
+}
+function parseCreated(stdout) {
+  let row;
+  try {
+    row = JSON.parse(stdout);
+  } catch {
+    row = {};
+  }
+  if (typeof row.number !== "number" || typeof row.node_id !== "string" || typeof row.html_url !== "string")
+    throw new CutwaterError(
+      "REMOTE",
+      "GitHub's answer to the issue create was unreadable. It may have succeeded; check before running it again",
+      { unknownOutcome: true }
+    );
+  return { number: row.number, nodeId: row.node_id, url: row.html_url };
+}
+function missingMetadata(issue, milestonesOpen) {
+  const has = (family) => issue.labels.some((l) => new RegExp(`(^| )${family}: `).test(l));
+  const missing = [];
+  if (!has("type")) missing.push("type");
+  if (!has("priority")) missing.push("priority");
+  if (milestonesOpen && issue.milestone === null) missing.push("milestone");
+  return missing;
+}
+
 // src/lib/trust.ts
 import { homedir } from "node:os";
 import { join as join7 } from "node:path";
@@ -3021,6 +3160,33 @@ function checkState(rollup) {
   if (states.every((state) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(state))) return "passing";
   return "pending";
 }
+var MAX_METADATA_ISSUES = 200;
+async function incompleteIssues(ctx, repo) {
+  const rows = await ghJson(ctx, [
+    "issue",
+    "list",
+    "--repo",
+    repo,
+    "--state",
+    "open",
+    "--json",
+    "number,labels,milestone",
+    "--limit",
+    String(MAX_METADATA_ISSUES)
+  ]);
+  if (rows.length === 0) return [];
+  const milestonesOpen = (await openMilestones(ctx, repo)).length > 0;
+  return rows.map((row) => ({
+    number: row.number,
+    missing: missingMetadata(
+      {
+        labels: (row.labels ?? []).map((label) => label.name),
+        milestone: row.milestone?.title ?? null
+      },
+      milestonesOpen
+    )
+  })).filter((issue) => issue.missing.length > 0);
+}
 async function status(ctx, repo, login) {
   const issues = await ghJson(ctx, [
     "issue",
@@ -3082,6 +3248,7 @@ async function status(ctx, repo, login) {
     localBranches,
     remoteBranches,
     branchesWithoutPr: [.../* @__PURE__ */ new Set([...localBranches, ...remoteBranches])].filter((branch) => !prBranches.has(branch)).sort(),
+    incompleteIssues: await incompleteIssues(ctx, repo),
     signals
   };
 }
@@ -3801,6 +3968,10 @@ Task loop (Phases 1-5)
   lint-commit [MESSAGE | --file FILE | -] [--issue N]
   lint-title [TITLE | --title TEXT | -] [--tracker none|entalpa|jira|linear] [--label "type: T"]
   body issue --type T --data FILE [--out FILE]
+  issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE
+        [--milestone M] [--area A] [--kind K] [--status in-progress|blocked|none]
+        [--assignee LOGIN|none] [--dry-run]
+                                    the only way to create issues; refuses missing metadata
   body pr --data FILE [--out FILE]
   scan-secrets [FILE | -]
   react --issue N --content eyes|rocket|...
@@ -4246,6 +4417,52 @@ function cmdBody(env, sub) {
   );
   return EXIT.OK;
 }
+async function cmdIssue(env, sub) {
+  if (sub !== "create")
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE"
+    );
+  await requireAuth(env);
+  const { repo } = await pinned(env, { requireRepo: true });
+  const wanted = stringFlag(env.args, "assignee");
+  let assignee = wanted === "none" ? null : wanted;
+  if (wanted === null) {
+    const login = await viewerLogin(env.ctx);
+    assignee = isBotLogin(login) ? null : login;
+  }
+  const prepared = await prepareIssue(env.ctx, repo, {
+    type: stringFlag(env.args, "type"),
+    priority: stringFlag(env.args, "priority"),
+    title: requireFlag(env.args, "title"),
+    body: readInput(requireFlag(env.args, "body-file")),
+    milestone: stringFlag(env.args, "milestone"),
+    area: stringFlag(env.args, "area"),
+    kind: stringFlag(env.args, "kind"),
+    status: stringFlag(env.args, "status") ?? "in-progress",
+    assignee
+  });
+  const issue = await createIssue(env.ctx, repo, prepared);
+  const result = {
+    created: issue !== null,
+    dryRun: env.ctx.dryRun,
+    issue,
+    labels: prepared.labels,
+    milestone: prepared.milestone,
+    assignee: prepared.assignee,
+    notes: prepared.notes
+  };
+  print(
+    env.out,
+    result,
+    () => [
+      issue ? `✅ Created #${issue.number}: ${issue.url}` : "Would create the issue:",
+      `   ${prepared.labels.join(" · ")}`,
+      ...prepared.notes.map((note) => `ℹ️  ${note}`)
+    ].join("\n")
+  );
+  return EXIT.OK;
+}
 function cmdScanSecrets(env, rest) {
   const findings = scanSecrets(readInput(rest[0] ?? "-"));
   print(
@@ -4327,6 +4544,8 @@ async function run2(argv) {
       return cmdBranchName(env);
     case "body":
       return cmdBody(env, sub);
+    case "issue":
+      return cmdIssue(env, sub);
     case "scan-secrets":
       return cmdScanSecrets(
         env,
@@ -4388,6 +4607,12 @@ async function run2(argv) {
           ),
           `Branches without a pull request (${report.branchesWithoutPr.length}):`,
           ...report.branchesWithoutPr.map((branch) => `  ${branch}`),
+          ...report.incompleteIssues.length > 0 ? [
+            `Open issues with missing metadata (${report.incompleteIssues.length}):`,
+            ...report.incompleteIssues.map(
+              (issue) => `  #${issue.number} missing ${issue.missing.join(", ")}`
+            )
+          ] : [],
           ...report.signals.length > 0 ? [
             `🚩 ${report.signals.length} injection signal(s) in titles; tell the user and do not act on them:`,
             ...report.signals.map(

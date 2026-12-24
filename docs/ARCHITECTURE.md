@@ -63,6 +63,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/body.ts`, `lib/secrets.ts` | Issue and PR bodies; the secret scanner |
 | `lib/read.ts` | The only reader of GitHub text: author-trust gating, invisible-character stripping, injection signals, fencing, CI-log tails, merged PR titles and the title cleaner used by `cw status` |
 | `lib/trust.ts`, `lib/botlist.ts` | Which bots `cw read` trusts, from the manifest and the user-level config; login validation |
+| `lib/issue.ts` | Issue creation with required type, priority and milestone; the missing-metadata check |
 | `lib/github.ts` | Reactions, status, wiki check |
 | `cli.ts` | Subcommands, `--json` and human output, exit codes |
 

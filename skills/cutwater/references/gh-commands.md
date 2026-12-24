@@ -24,7 +24,7 @@ Placeholders: `O/R` is `owner/name` from preflight, `N` is an issue or PR number
 | Init | `gh api repos/O/R/rulesets` | Audit; needs Metadata read |
 | Init | `gh api --method POST repos/O/R/rulesets --input assets/rulesets/default-branch.json` | Gated; Administration write. Look up by name first and use `PUT repos/O/R/rulesets/ID` to update |
 | Init | `gh api --method PUT repos/O/R/private-vulnerability-reporting` | Optional, gated |
-| Issue | `gh issue create --repo O/R -t TITLE -F FILE -l LABEL … -a @me` | Write the body yourself; `--template` only seeds text and drops form labels |
+| Issue | `cw issue create --type T --priority P --title TITLE --body-file FILE` | Adds the labels, milestone and assignee. Manual mode only: `gh issue create --repo O/R -t TITLE -F FILE -l "type: T" -l "priority: P" -m MILESTONE -a @me` |
 | Issue | `gh issue edit N --repo O/R -F FILE --add-label scope-change` | Scope change |
 | Issue | `gh issue comment N --repo O/R -F FILE` | Clarification or log |
 | Issue | `cw read issue N` / `cw read pr N` | The only way to read bodies, comments and reviews; non-collaborator text is withheld unless the user agrees (`--include-untrusted`) |

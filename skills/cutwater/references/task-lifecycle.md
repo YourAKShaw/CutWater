@@ -44,11 +44,13 @@ Every `gh` command passes `--repo <owner/name>` from preflight. Write bodies to 
 6. **Create:**
 
    ```sh
-   gh issue create --repo <owner/name> --title "✨ feat(auth): keep sessions alive with token refresh" \
-     --body-file <tmp>/issue.md --label "type: feat" --label "status: in-progress" --assignee @me
+   cw issue create --type feat --priority p1 --title "✨ feat(auth): keep sessions alive with token refresh" \
+     --body-file <tmp>/issue.md [--milestone "v1.0"] [--area auth] [--kind epic]
    ```
 
-   Title format: `<gitmoji> <type>(<scope>)[!]: <summary>`, at most 72 characters, for example `✨ feat(auth): …`, `🐛 fix(api): …`. In a tracker-linked repository, `<gitmoji> [<ticket>] <type>(<scope>): <summary>` with exactly one verbatim key. Check it with `cw lint-title --title "<title>"` before creating the issue. Full rules: the target repository's CONTRIBUTING, or [CutWater's issue title convention](https://github.com/YourAKShaw/CutWater/blob/main/.github/CONTRIBUTING.md).
+   Never use raw `gh issue create`: it lets a type, priority or milestone go missing. The helper checks the title, scans for secrets, adds `type:`, `priority:` and `status: in-progress`, and assigns you (a bot login assigns nobody; pass `--assignee <login>`). Pick the priority from what the user said, and ask if it is unclear. The milestone defaults to the only open one; with several open, `--milestone` is required. An `--area` or `--kind` label must already exist.
+
+   Title format: `<gitmoji> <type>(<scope>)[!]: <summary>`, at most 72 characters, for example `✨ feat(auth): …`, `🐛 fix(api): …`. In a tracker-linked repository, `<gitmoji> [<ticket>] <type>(<scope>): <summary>` with exactly one verbatim key. `cw issue create` refuses a title that breaks it; `cw lint-title --title "<title>"` checks one on its own. Full rules: the target repository's CONTRIBUTING, or [CutWater's issue title convention](https://github.com/YourAKShaw/CutWater/blob/main/.github/CONTRIBUTING.md).
 7. **React:** `cw react --issue <n> --content eyes` (best-effort; a failure never blocks the task).
 
 ## Phase 2: branch

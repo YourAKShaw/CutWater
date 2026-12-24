@@ -236,6 +236,9 @@ const API_WRITE_PATHS = [
   /^repos\/[^/]+\/[^/]+\/private-vulnerability-reporting$/,
 ];
 
+/** Paths cutwater may only create under, never replace, edit or delete. */
+const API_POST_PATHS = [/^repos\/[^/]+\/[^/]+\/issues$/];
+
 export interface ApiCall {
   method: string;
   path: string;
@@ -329,7 +332,8 @@ export function assertAllowed(
       assertPinnedApiPath(path, pinnedRepo, true);
       return;
     }
-    if (!API_WRITE_PATHS.some((re) => re.test(path))) {
+    const creatable = method === "POST" && API_POST_PATHS.some((re) => re.test(path));
+    if (!creatable && !API_WRITE_PATHS.some((re) => re.test(path))) {
       throw forbidden(`gh api ${method} ${path} is not on cutwater's allowlist`);
     }
     assertPinnedApiPath(path, pinnedRepo, false);

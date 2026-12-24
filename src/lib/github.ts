@@ -4,6 +4,7 @@
 /** Small read-mostly GitHub helpers: reactions, status and wiki checks. */
 import { CutwaterError } from "./errors.ts";
 import { gh, ghJson, git, type ExecContext } from "./exec.ts";
+import { missingMetadata, openMilestones, type IncompleteIssue } from "./issue.ts";
 import { cleanTitle, type InjectionSignal } from "./read.ts";
 
 export const REACTIONS = [
@@ -130,8 +131,44 @@ export interface StatusReport {
   localBranches: string[];
   remoteBranches: string[];
   branchesWithoutPr: string[];
+  /** Open issues without a type, a priority or (when one is open) a milestone. */
+  incompleteIssues: IncompleteIssue[];
   /** Injection signals found in issue and PR titles (titles are cleaned). */
   signals: InjectionSignal[];
+}
+
+/** Most open issues checked for missing metadata. */
+export const MAX_METADATA_ISSUES = 200;
+
+async function incompleteIssues(ctx: ExecContext, repo: string): Promise<IncompleteIssue[]> {
+  const rows = await ghJson<
+    { number: number; labels?: { name: string }[]; milestone?: { title: string } | null }[]
+  >(ctx, [
+    "issue",
+    "list",
+    "--repo",
+    repo,
+    "--state",
+    "open",
+    "--json",
+    "number,labels,milestone",
+    "--limit",
+    String(MAX_METADATA_ISSUES),
+  ]);
+  if (rows.length === 0) return [];
+  const milestonesOpen = (await openMilestones(ctx, repo)).length > 0;
+  return rows
+    .map((row) => ({
+      number: row.number,
+      missing: missingMetadata(
+        {
+          labels: (row.labels ?? []).map((label) => label.name),
+          milestone: row.milestone?.title ?? null,
+        },
+        milestonesOpen,
+      ),
+    }))
+    .filter((issue) => issue.missing.length > 0);
 }
 
 export async function status(ctx: ExecContext, repo: string, login: string): Promise<StatusReport> {
@@ -200,6 +237,7 @@ export async function status(ctx: ExecContext, repo: string, login: string): Pro
     branchesWithoutPr: [...new Set([...localBranches, ...remoteBranches])]
       .filter((branch) => !prBranches.has(branch))
       .sort(),
+    incompleteIssues: await incompleteIssues(ctx, repo),
     signals,
   };
 }

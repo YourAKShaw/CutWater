@@ -239,6 +239,30 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
     }
     if (method === "GET" && /^pulls\/comments(\?.*)?$/.test(rest))
       return json(Object.values(repo.threads).flatMap((t) => t.reviewComments ?? []));
+    if (method === "GET" && /^milestones(\?.*)?$/.test(rest)) return json(repo.milestones ?? []);
+    if (rest === "issues" && method === "POST") {
+      const body = JSON.parse(input);
+      const number =
+        [...repo.issues, ...repo.pulls].reduce((max, r) => Math.max(max, r.number), 0) + 1;
+      const url = `https://github.com/${match[1]}/issues/${number}`;
+      const issue = {
+        number,
+        id: state.nextId,
+        node_id: `I_fake${state.nextId++}`,
+        title: body.title,
+        body: body.body,
+        state: "open",
+        url,
+        html_url: url,
+        user: { login: state.login, type: state.appToken ? "Bot" : "User" },
+        author_association: state.appToken ? "NONE" : "OWNER",
+        labels: (body.labels ?? []).map((name) => ({ name })),
+        milestone: (repo.milestones ?? []).find((m) => m.number === body.milestone) ?? null,
+        assignees: (body.assignees ?? []).map((login) => ({ login })),
+      };
+      repo.issues.push(issue);
+      return json(issue);
+    }
     const thread = /^(issues|pulls)\/(\d+)(?:\/(comments|reviews))?(?:\?.*)?$/.exec(rest);
     if (thread && method === "GET") {
       const t = repo.threads?.[thread[2]];

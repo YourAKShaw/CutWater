@@ -21,6 +21,8 @@ export interface FakeRepo {
   rulesets: Record<string, unknown>[];
   reactions: { issue: number; content: string }[];
   issues: Record<string, unknown>[];
+  /** Open milestones. */
+  milestones?: { number: number; title: string }[];
   pulls: Record<string, unknown>[];
   threads: Record<
     string,
