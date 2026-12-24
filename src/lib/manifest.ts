@@ -28,6 +28,8 @@ export interface ProjectChoice {
   seed: boolean;
   /** Which cards the board holds; missing means "issues", one card per task. */
   items?: (typeof PROJECT_ITEMS)[number];
+  /** The approved first issues exist, so setup never offers to seed again. */
+  seeded?: true;
 }
 
 export const PROJECT_ITEMS = ["issues", "issues+prs"] as const;
@@ -262,7 +264,7 @@ function validateProjectChoice(value: unknown): string[] {
   if (!isObject(value)) return ["choices.project must be an object"];
   const errors: string[] = [];
   for (const key of Object.keys(value)) {
-    if (!["enabled", "mode", "title", "fields", "seed", "items"].includes(key))
+    if (!["enabled", "mode", "title", "fields", "seed", "items", "seeded"].includes(key))
       errors.push(`unknown choices.project property "${key}"`);
   }
   for (const key of ["enabled", "seed"])
@@ -270,6 +272,8 @@ function validateProjectChoice(value: unknown): string[] {
   if (value.mode !== "create" && value.mode !== "adopt")
     errors.push("choices.project.mode must be create or adopt");
   if (typeof value.title !== "string") errors.push("choices.project.title must be a string");
+  if ("seeded" in value && value.seeded !== true)
+    errors.push("choices.project.seeded must be true when present");
   if ("items" in value && !(PROJECT_ITEMS as readonly unknown[]).includes(value.items))
     errors.push(`choices.project.items must be one of: ${PROJECT_ITEMS.join(", ")}`);
   if (
@@ -454,6 +458,7 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
           ...(fromAnswers.items === undefined || fromAnswers.items === "issues"
             ? {}
             : { items: fromAnswers.items }),
+          ...(input.previous?.choices.project?.seeded === true ? { seeded: true as const } : {}),
         }
       : migrateProjectChoice({
           ...choices,

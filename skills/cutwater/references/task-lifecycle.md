@@ -78,6 +78,29 @@ Every `gh` command passes `--repo <owner/name>` from preflight. Write bodies to 
    - Pass `--label-changed` only right after you changed a status or priority label. Without it, a card that someone moved by hand is reported as drift and left alone: tell the user and let them choose.
    - The sync never blocks. A `⚠️ Project sync skipped` line names the fix; report it once and continue.
 
+### Seeding the first board
+
+Only during setup, when `project.seed` is true, after `cw project ensure` and before the setup commit.
+
+1. Turn each goal the user gave into one issue draft: type, priority, title and body sections. Shape their words; do not invent goals. Add the setup issue, which has the key `setup`:
+
+   ```json
+   {
+     "seeds": [
+       { "key": "setup", "type": "chore", "priority": "p2", "title": "🔧 chore(repo): set up the repository", "body": { "sections": { "Context": "…", "Goal": "…", "Acceptance criteria": ["…"], "Task checklist": ["…"] } } },
+       { "key": "passkeys", "type": "feat", "priority": "p1", "title": "✨ feat(auth): add passkey sign-in", "body": { "sections": { "…": "…" } } }
+     ]
+   }
+   ```
+
+2. Run `cw issue seed --data <tmp>/seeds.json`. It checks every draft, creates nothing and exits 2.
+3. Show the user the whole batch, bodies included. They may edit or drop any item except the setup issue. One yes covers exactly the batch they saw.
+4. Run it again with `--yes seed`. It creates real issues, never draft items, and puts each on the board: goals as Todo, the setup issue as In Progress. It reports the setup issue's number.
+5. **Interrupted?** Run the same command with the same file. Each `key` identifies its issue, so nothing is created twice. Changing a draft that may already have been sent is a conflict (exit 4).
+6. In a setup PR, use the setup issue: branch `<login>/chore/<n>-repository-setup` and `"issue": <n>` in the PR data, so the body says `Closes #<n>`. In `direct` mode there is no PR: after the push, comment on the issue with a link to the setup commit, then close it.
+
+The manifest records `choices.project.seeded`, so setup never seeds twice.
+
 ## Phase 2: branch
 
 ```sh

@@ -1736,7 +1736,7 @@ function validateProjectChoice(value) {
   if (!isObject(value)) return ["choices.project must be an object"];
   const errors = [];
   for (const key of Object.keys(value)) {
-    if (!["enabled", "mode", "title", "fields", "seed", "items"].includes(key))
+    if (!["enabled", "mode", "title", "fields", "seed", "items", "seeded"].includes(key))
       errors.push(`unknown choices.project property "${key}"`);
   }
   for (const key of ["enabled", "seed"])
@@ -1744,6 +1744,8 @@ function validateProjectChoice(value) {
   if (value.mode !== "create" && value.mode !== "adopt")
     errors.push("choices.project.mode must be create or adopt");
   if (typeof value.title !== "string") errors.push("choices.project.title must be a string");
+  if ("seeded" in value && value.seeded !== true)
+    errors.push("choices.project.seeded must be true when present");
   if ("items" in value && !PROJECT_ITEMS.includes(value.items))
     errors.push(`choices.project.items must be one of: ${PROJECT_ITEMS.join(", ")}`);
   if (!Array.isArray(value.fields) || !value.fields.every((field) => typeof field === "string") || new Set(value.fields).size !== value.fields.length) {
@@ -1881,7 +1883,8 @@ function buildManifest(input) {
       title: fromAnswers.title,
       fields: [...fromAnswers.fields],
       seed: fromAnswers.seed,
-      ...fromAnswers.items === void 0 || fromAnswers.items === "issues" ? {} : { items: fromAnswers.items }
+      ...fromAnswers.items === void 0 || fromAnswers.items === "issues" ? {} : { items: fromAnswers.items },
+      ...input.previous?.choices.project?.seeded === true ? { seeded: true } : {}
     } : migrateProjectChoice({
       ...choices,
       ...input.previous?.choices.project ? { project: input.previous.choices.project } : {}
@@ -5336,6 +5339,82 @@ function computePlan(input) {
   };
 }
 
+// src/lib/seed.ts
+var MAX_GOALS = 7;
+var SETUP_KEY = "setup";
+function validateSeeds(value) {
+  const seeds = value?.seeds;
+  if (!Array.isArray(seeds))
+    throw new CutwaterError("VALIDATION", 'the seed file must be {"seeds": [...]}');
+  const problems = [];
+  const keys = /* @__PURE__ */ new Set();
+  for (const [index, seed] of seeds.entries()) {
+    const at = `seeds[${index}]`;
+    if (typeof seed.key !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(seed.key))
+      problems.push(`${at}.key must be lower-case kebab-case`);
+    else if (keys.has(seed.key)) problems.push(`${at}.key "${seed.key}" is used twice`);
+    else keys.add(seed.key);
+    for (const field of ["type", "priority", "title"])
+      if (typeof seed[field] !== "string") problems.push(`${at}.${field} is required`);
+    if (typeof seed.body?.sections !== "object")
+      problems.push(`${at}.body must be {"sections": {...}}, as for \`body issue\``);
+    if (seed.key === SETUP_KEY && seed.type !== "chore")
+      problems.push(`${at}: the setup issue has type chore`);
+  }
+  if (!keys.has(SETUP_KEY)) problems.push(`one seed must have the key "${SETUP_KEY}"`);
+  if (seeds.length > MAX_GOALS + 1)
+    problems.push(`at most ${MAX_GOALS} goals and the setup issue; keep the rest for later`);
+  if (problems.length > 0)
+    throw new CutwaterError("VALIDATION", `Seed file is invalid: ${problems.join("; ")}`);
+  return seeds.sort(
+    (a, b) => Number(b.key === SETUP_KEY) - Number(a.key === SETUP_KEY)
+  );
+}
+async function prepareSeeds(ctx, repo, seeds, assignee) {
+  const ready = [];
+  for (const seed of seeds) {
+    try {
+      const issue = await prepareIssue(ctx, repo, {
+        ...{ type: seed.type, priority: seed.priority, title: seed.title },
+        body: renderIssueBody(issueKindFor(seed.type), seed.body),
+        milestone: seed.milestone ?? null,
+        ...{ area: null, kind: null, assignee },
+        // Setup is under way; the goals have not started, so the board says Todo.
+        status: seed.key === SETUP_KEY ? "in-progress" : "none"
+      });
+      ready.push({ seed, issue });
+    } catch (error) {
+      if (!(error instanceof CutwaterError)) throw error;
+      throw new CutwaterError(
+        error.code,
+        `Seed "${seed.key}": ${error.message}`,
+        error.details,
+        error.remediation
+      );
+    }
+  }
+  return ready;
+}
+async function createSeeds(ctx, dir, repo, manifest, ready, opts) {
+  const results = [];
+  for (const { seed, issue } of ready) {
+    const outcome2 = await ensureRequest(ctx, dir, repo, issue, {
+      ...{ actor: opts.actor, now: opts.now },
+      ...{ key: `seed/${seed.key}`, forceNew: false }
+    });
+    const result = { key: seed.key, title: issue.title, outcome: outcome2, board: null };
+    results.push(result);
+    if (outcome2.status === "unknown" || outcome2.status === "conflict")
+      return { results, complete: false };
+    if (outcome2.issue === null) continue;
+    const sync = await syncProject(ctx, repo, manifest, {
+      ...{ number: outcome2.issue.number, kind: "issue", labelChanged: false }
+    });
+    if (sync.status === "skipped") result.board = `${sync.reason} — fix: ${sync.fix}`;
+  }
+  return { results, complete: !ctx.dryRun };
+}
+
 // src/cli.ts
 var BOOLEANS = /* @__PURE__ */ new Set([
   "include-untrusted",
@@ -5386,6 +5465,8 @@ Task loop (Phases 1-5)
         [--assignee LOGIN|none] [--key STABLE_KEY] [--force-new] [--dry-run]
                                     the only way to create issues; refuses missing metadata
                                     and never sends the same request twice
+  issue seed --data FILE [--yes seed] [--assignee LOGIN|none] [--dry-run]
+                                    create the approved first issues on the board; gated
   issue recover [--intent ID]       what an interrupted create did (read-only)
   issue ensure --intent ID          finish a recorded create, or adopt its issue
   issue abandon --intent ID --yes abandon
@@ -6052,14 +6133,87 @@ async function cmdIntent(env, sub, repo) {
   );
   return EXIT.OK;
 }
+async function cmdSeed(env, repo) {
+  const { manifest } = readManifest(env.root);
+  const choice = manifest?.choices.project;
+  if (manifest === null || !manifest.project || !choice?.enabled)
+    throw new CutwaterError(
+      "USAGE",
+      "Seeding needs a recorded Project.",
+      void 0,
+      "Run `project ensure` first."
+    );
+  if (!choice.seed)
+    throw new CutwaterError("USAGE", "The user did not choose to seed the board (project.seed).");
+  if (choice.seeded) {
+    print(
+      env.out,
+      { status: "already-seeded", results: [] },
+      () => "✅ The board was seeded before; nothing to do"
+    );
+    return EXIT.OK;
+  }
+  const seeds = validateSeeds(readJsonFile(requireFlag(env.args, "data")));
+  const actor = await viewerLogin(env.ctx);
+  const wanted = stringFlag(env.args, "assignee");
+  const assignee = wanted === "none" ? null : wanted ?? (isBotLogin(actor) ? null : actor);
+  const ready = await prepareSeeds(env.ctx, repo, seeds, assignee);
+  if (!env.ctx.dryRun && !approvals(env.args)?.has("seed")) {
+    const batch = ready.map(({ seed, issue }) => ({ key: seed.key, ...issue }));
+    print(
+      env.out,
+      { status: "needs-confirmation", batch },
+      () => [
+        `🔒 ${batch.length} issues to create. Show them all to the user, then re-run with --yes seed:`,
+        ...batch.map(
+          (issue) => `  ${issue.key.padEnd(12)} ${issue.title} [${issue.labels.join(", ")}]`
+        )
+      ].join("\n")
+    );
+    return EXIT.NEEDS_CONFIRMATION;
+  }
+  const { results, complete } = await createSeeds(
+    env.ctx,
+    await journalDir(env.ctx),
+    repo,
+    manifest,
+    ready,
+    { actor, now: now() }
+  );
+  if (complete) {
+    const next = {
+      ...manifest,
+      updatedAt: now(),
+      choices: { ...manifest.choices, project: { ...choice, seeded: true } }
+    };
+    writeTextAtomic(join10(env.root, MANIFEST_PATH), serializeManifest(next));
+  }
+  const last = results.at(-1)?.outcome;
+  const setupIssue = results.find((r) => r.key === SETUP_KEY)?.outcome.issue?.number ?? null;
+  const status2 = env.ctx.dryRun ? "dry-run" : complete ? "seeded" : "incomplete";
+  print(
+    env.out,
+    { status: status2, setupIssue, results },
+    () => [
+      ...results.map(
+        (r) => `${OUTCOME_LINE[r.outcome.status]}${r.outcome.issue ? ` #${r.outcome.issue.number}` : ""} ${r.title}${r.board === null ? "" : `
+   ⚠️  Not on the board: ${r.board}`}`
+      ),
+      complete ? `✅ Seeded. The setup PR closes #${setupIssue}.` : env.ctx.dryRun ? "Dry run: nothing was created." : `Stopped. ${last?.evidence.join(" ")} ${last?.nextAction} Then run the same command again: it resumes.`
+    ].join("\n")
+  );
+  if (complete || env.ctx.dryRun) return EXIT.OK;
+  return last?.status === "conflict" ? EXIT.CONFLICT : EXIT.REMOTE;
+}
 async function cmdIssue(env, sub) {
-  if (sub === void 0 || !["create", "recover", "ensure", "abandon"].includes(sub))
+  if (sub === void 0 || !["create", "seed", "recover", "ensure", "abandon"].includes(sub))
     throw new CutwaterError(
       "USAGE",
       "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE | issue recover|ensure|abandon --intent ID"
     );
   await requireAuth(env);
   const { repo } = await pinned(env, { requireRepo: true });
+  if (sub === "seed") return cmdSeed(env, repo);
   if (sub !== "create") return cmdIntent(env, sub, repo);
   const actor = await viewerLogin(env.ctx);
   const wanted = stringFlag(env.args, "assignee");

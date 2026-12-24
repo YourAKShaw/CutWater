@@ -52,6 +52,7 @@ import {
   readManifest,
   serializeManifest,
   type ManifestFile,
+  type Manifest,
 } from "./lib/manifest.ts";
 import { computePlan, type FilePlanEntry, type Plan } from "./lib/plan.ts";
 import {
@@ -75,6 +76,7 @@ import { loadTrust } from "./lib/trust.ts";
 import { ensureProject, planProject, type EnsureResult } from "./lib/project.ts";
 import { syncProject, type SyncResult } from "./lib/sync.ts";
 import { formatBoard } from "./lib/board.ts";
+import { createSeeds, prepareSeeds, SETUP_KEY, validateSeeds } from "./lib/seed.ts";
 import { writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -128,6 +130,8 @@ Task loop (Phases 1-5)
         [--assignee LOGIN|none] [--key STABLE_KEY] [--force-new] [--dry-run]
                                     the only way to create issues; refuses missing metadata
                                     and never sends the same request twice
+  issue seed --data FILE [--yes seed] [--assignee LOGIN|none] [--dry-run]
+                                    create the approved first issues on the board; gated
   issue recover [--intent ID]       what an interrupted create did (read-only)
   issue ensure --intent ID          finish a recorded create, or adopt its issue
   issue abandon --intent ID --yes abandon
@@ -841,14 +845,89 @@ async function cmdIntent(env: Env, sub: string, repo: string): Promise<number> {
   return EXIT.OK;
 }
 
+/** `issue seed`: the approved first backlog, as one gated batch. */
+async function cmdSeed(env: Env, repo: string): Promise<number> {
+  const { manifest } = readManifest(env.root);
+  const choice = manifest?.choices.project;
+  if (manifest === null || !manifest.project || !choice?.enabled)
+    throw new CutwaterError(
+      "USAGE",
+      "Seeding needs a recorded Project.",
+      undefined,
+      "Run `project ensure` first.",
+    );
+  if (!choice.seed)
+    throw new CutwaterError("USAGE", "The user did not choose to seed the board (project.seed).");
+  if (choice.seeded) {
+    print(
+      env.out,
+      { status: "already-seeded", results: [] },
+      () => "✅ The board was seeded before; nothing to do",
+    );
+    return EXIT.OK;
+  }
+  const seeds = validateSeeds(readJsonFile(requireFlag(env.args, "data")));
+  const actor = await viewerLogin(env.ctx);
+  const wanted = stringFlag(env.args, "assignee");
+  const assignee = wanted === "none" ? null : (wanted ?? (isBotLogin(actor) ? null : actor));
+  const ready = await prepareSeeds(env.ctx, repo, seeds, assignee);
+  if (!env.ctx.dryRun && !approvals(env.args)?.has("seed")) {
+    const batch = ready.map(({ seed, issue }) => ({ key: seed.key, ...issue }));
+    print(env.out, { status: "needs-confirmation", batch }, () =>
+      [
+        `🔒 ${batch.length} issues to create. Show them all to the user, then re-run with --yes seed:`,
+        ...batch.map(
+          (issue) => `  ${issue.key.padEnd(12)} ${issue.title} [${issue.labels.join(", ")}]`,
+        ),
+      ].join("\n"),
+    );
+    return EXIT.NEEDS_CONFIRMATION;
+  }
+  const { results, complete } = await createSeeds(
+    env.ctx,
+    await journalDir(env.ctx),
+    repo,
+    manifest,
+    ready,
+    { actor, now: now() },
+  );
+  if (complete) {
+    const next: Manifest = {
+      ...manifest,
+      updatedAt: now(),
+      choices: { ...manifest.choices, project: { ...choice, seeded: true } },
+    };
+    writeTextAtomic(join(env.root, MANIFEST_PATH), serializeManifest(next));
+  }
+  const last = results.at(-1)?.outcome;
+  const setupIssue = results.find((r) => r.key === SETUP_KEY)?.outcome.issue?.number ?? null;
+  const status = env.ctx.dryRun ? "dry-run" : complete ? "seeded" : "incomplete";
+  print(env.out, { status, setupIssue, results }, () =>
+    [
+      ...results.map(
+        (r) =>
+          `${OUTCOME_LINE[r.outcome.status]}${r.outcome.issue ? ` #${r.outcome.issue.number}` : ""} ${r.title}${r.board === null ? "" : `\n   ⚠️  Not on the board: ${r.board}`}`,
+      ),
+      complete
+        ? `✅ Seeded. The setup PR closes #${setupIssue}.`
+        : env.ctx.dryRun
+          ? "Dry run: nothing was created."
+          : `Stopped. ${last?.evidence.join(" ")} ${last?.nextAction} Then run the same command again: it resumes.`,
+    ].join("\n"),
+  );
+  if (complete || env.ctx.dryRun) return EXIT.OK;
+  return last?.status === "conflict" ? EXIT.CONFLICT : EXIT.REMOTE;
+}
+
 async function cmdIssue(env: Env, sub: string | undefined): Promise<number> {
-  if (sub === undefined || !["create", "recover", "ensure", "abandon"].includes(sub))
+  if (sub === undefined || !["create", "seed", "recover", "ensure", "abandon"].includes(sub))
     throw new CutwaterError(
       "USAGE",
       "Usage: issue create --type T --priority p0|p1|p2|p3 --title TEXT --body-file FILE | issue recover|ensure|abandon --intent ID",
     );
   await requireAuth(env);
   const { repo } = await pinned(env, { requireRepo: true });
+  if (sub === "seed") return cmdSeed(env, repo as string);
   if (sub !== "create") return cmdIntent(env, sub, repo as string);
   const actor = await viewerLogin(env.ctx);
   const wanted = stringFlag(env.args, "assignee");

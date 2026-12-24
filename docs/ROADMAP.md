@@ -22,7 +22,7 @@ Milestones from the implementation plan, with their state in this repository.
 
 1. Should repositories under an organization with `.github` defaults count those as set up by default? (Today: only after the user confirms.)
 2. Should label names use emoji by default? (Today: no, and opt-in.)
-3. Should setup also open a "Repository setup" issue, so even the bootstrap PR is traced to an issue? (Today: the setup PR has no issue, and says so.)
+3. Should setup also open a "Repository setup" issue, so even the bootstrap PR is traced to an issue? **Resolved in [#17](https://github.com/YourAKShaw/CutWater/issues/17):** yes, when the user chooses to seed a GitHub Project; the setup PR then closes it. Without Projects the setup PR has no issue, and says so.
 4. Which clients beyond Claude Code and Codex must pass the evals for v1?
 
 ## Assumptions still to confirm

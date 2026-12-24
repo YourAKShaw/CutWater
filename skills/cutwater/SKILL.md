@@ -91,9 +91,10 @@ Always run this first, unless the user explicitly says to skip setup. Run `cw au
 1. Save the answers, run `cw plan`, and show the summary. Show the diff of every `update` or `conflict` entry and ask about each file individually.
 2. Run `cw apply --plan … --yes <approved ids>`, or `--yes none` to decline all. Without `--yes` it applies nothing when anything is gated, and exits 2.
 3. If Projects were chosen, show the plan's Projects section, then run `cw project ensure --plan … --yes <approved ids>` (gated). Do it before the commit, so the setup commit contains the recorded board. If it fails, the files stay applied: commit them, report what exists, and run `cw plan` again later.
-4. Commit the setup. For a brand-new empty repository where the user chose `direct`, commit on the default branch and push it; this is the only direct commit allowed. Otherwise commit on `<login>/chore/0-repo-setup` and open a PR. The setup PR has no issue because it is the bootstrap step, so say so in the PR body.
-5. If a ruleset was chosen, run `cw ruleset ensure` after the setup commit reaches the default branch (a ruleset would block that push). It is gated.
-6. Run `cw audit` again and report the result.
+4. If the user chose to seed the board, draft the first issues and show them **all at once**, then run `cw issue seed --data … --yes seed` (gated). It also creates the "repository setup" issue. How: [task-lifecycle.md](references/task-lifecycle.md) → Seeding.
+5. Commit the setup. For a brand-new empty repository where the user chose `direct`, commit on the default branch and push it; this is the only direct commit allowed. Otherwise commit on `<login>/chore/0-repo-setup` and open a PR. If a setup issue was seeded, use its number in the branch name and let the PR close it. Otherwise the setup PR has no issue because it is the bootstrap step, so say so in the PR body.
+6. If a ruleset was chosen, run `cw ruleset ensure` after the setup commit reaches the default branch (a ruleset would block that push). It is gated.
+7. Run `cw audit` again and report the result.
 
 ## Task loop (Phases 1–5)
 
@@ -134,6 +135,7 @@ Each of these needs an explicit "yes" in the current turn. A yes for one item do
 - Creating or updating a ruleset.
 - Creating, adopting or linking a GitHub Project, or adding options to one of its fields.
 - Overwriting or deleting any existing file.
+- Creating the first batch of issues (`cw issue seed`): one yes for the batch the user has seen.
 - Abandoning an issue creation whose outcome is unknown (`cw issue abandon`).
 - Force-pushing any branch, or deleting a remote branch.
 - Pushing to the wiki.

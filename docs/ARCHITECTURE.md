@@ -66,6 +66,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/issue.ts` | Issue creation with required type, priority and milestone; the missing-metadata check |
 | `lib/project.ts` | GitHub Projects: the wanted board, the live board and the entries between them ([ADR 0010](adr/0010-github-projects.md)) |
 | `lib/sync.ts` | Labels → board Status and Priority, one way, with the drift guard |
+| `lib/seed.ts` | The approved first batch of issues: checked together, created with stable keys |
 | `lib/board.ts` | The board section of `cw status`: counts, your cards, drift from labels |
 | `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |
 | `lib/intent.ts` | Crash-safe issue creation: the journal, the marker and recovery ([ADR 0011](adr/0011-crash-safe-issue-creation.md)) |
