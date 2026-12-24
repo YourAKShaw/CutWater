@@ -5,7 +5,7 @@
 // https://github.com/YourAKShaw/CutWater. Do not edit by hand.
 
 // src/cli.ts
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { join as join12, resolve as resolve3 } from "node:path";
 
 // src/lib/botlist.ts
@@ -6819,18 +6819,187 @@ function lineageProblem(pinned2, current) {
   return null;
 }
 
+// src/lib/invariants.ts
+var INVARIANTS_PATH = ".github/cutwater-invariants.json";
+var MAX_BYTES2 = 128 * 1024;
+var MAX_INVARIANTS = 100;
+var MAX_TEXT2 = 400;
+var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isText = (value) => typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEXT2;
+var NAME = /^[a-z][a-z0-9.-]{0,59}$/;
+function parseInvariants(bytes) {
+  const value = strictJson(bytes, INVARIANTS_PATH, MAX_BYTES2);
+  const problems = [];
+  const only = (object, keys, at) => {
+    for (const key of Object.keys(object))
+      if (!keys.includes(key)) problems.push(`${at} has the unknown property "${key}"`);
+  };
+  const patterns = (list2, at) => {
+    if (!Array.isArray(list2) || list2.length === 0) problems.push(`${at} must list patterns`);
+    else
+      for (const pattern of list2) {
+        const problem = typeof pattern === "string" ? patternProblem(pattern) : "is not text";
+        if (problem) problems.push(`${at}: ${JSON.stringify(pattern)} ${problem}`);
+      }
+  };
+  if (!isObject4(value))
+    throw new CutwaterError("VALIDATION", `${INVARIANTS_PATH} must be an object`);
+  only(value, ["$schema", "schemaVersion", "components", "invariants"], "the file");
+  if (value.schemaVersion !== 1) problems.push("schemaVersion must be 1");
+  const components = isObject4(value.components) ? value.components : {};
+  if (!isObject4(value.components)) problems.push("components must be an object");
+  const named = (list2, at) => {
+    if (!Array.isArray(list2)) problems.push(`${at} must be a list`);
+    else
+      for (const name of list2)
+        if (typeof name !== "string" || !Object.hasOwn(components, name))
+          problems.push(`${at}: ${JSON.stringify(name)} is not a component`);
+  };
+  for (const [name, component] of Object.entries(components)) {
+    const at = `components.${name}`;
+    if (!NAME.test(name)) problems.push(`${at} is not a lower-case name`);
+    if (!isObject4(component)) problems.push(`${at} must be an object`);
+    else {
+      only(component, ["paths", "relatedTo"], at);
+      patterns(component.paths, `${at}.paths`);
+      named(component.relatedTo, `${at}.relatedTo`);
+    }
+  }
+  const list = Array.isArray(value.invariants) ? value.invariants : [];
+  if (!Array.isArray(value.invariants) || list.length > MAX_INVARIANTS)
+    problems.push(`invariants must be a list of at most ${MAX_INVARIANTS}`);
+  const ids = new Set(list.map((entry) => isObject4(entry) ? entry.id : null));
+  if (ids.size !== list.length) problems.push("every invariant needs its own id");
+  for (const [index, entry] of list.entries()) {
+    if (!isObject4(entry)) {
+      problems.push(`invariants[${index}] must be an object`);
+      continue;
+    }
+    const at = typeof entry.id === "string" ? entry.id : `invariants[${index}]`;
+    const keys = ["id", "rule", "rationale", "components", "paths", "source", "verify"];
+    only(entry, [...keys, "contradicts"], at);
+    if (typeof entry.id !== "string" || !NAME.test(entry.id))
+      problems.push(`${at}: id must be a lower-case name`);
+    for (const key of ["rule", "rationale", ...entry.verify === void 0 ? [] : ["verify"]])
+      if (!isText(entry[key])) problems.push(`${at}: ${key} must be 1 to ${MAX_TEXT2} characters`);
+    named(entry.components, `${at}.components`);
+    patterns(entry.paths, `${at}.paths`);
+    if (entry.contradicts !== void 0) {
+      const others = Array.isArray(entry.contradicts) ? entry.contradicts : [null];
+      if (others.some((id) => id === entry.id || !ids.has(id)))
+        problems.push(`${at}: contradicts must list other ids`);
+    }
+    const source = entry.source;
+    if (isObject4(source) && source.kind === "file") {
+      only(source, ["kind", "path", "quote"], `${at}.source`);
+      const problem = typeof source.path === "string" ? pathProblem(source.path) : "is missing";
+      if (problem) problems.push(`${at}: source.path ${problem}`);
+      if (!isText(source.quote) || normal(source.quote).length < 10)
+        problems.push(`${at}: source.quote must be 10 to ${MAX_TEXT2} characters of that file`);
+    } else if (isObject4(source) && source.kind === "decision") {
+      only(source, ["kind", "reference", "confirmedBy"], `${at}.source`);
+      if (typeof source.reference !== "string" || !/^#[1-9]\d{0,8}$/.test(source.reference))
+        problems.push(`${at}: source.reference must be an issue or PR such as #12`);
+      if (typeof source.confirmedBy !== "string" || !/^[A-Za-z0-9-]{1,39}$/.test(source.confirmedBy))
+        problems.push(`${at}: source.confirmedBy must be a GitHub login`);
+    } else problems.push(`${at}: source must be a file with a quote, or a decision`);
+  }
+  if (problems.length > 0)
+    throw new CutwaterError("VALIDATION", `${INVARIANTS_PATH} is invalid: ${problems.join("; ")}`);
+  return value;
+}
+var normal = (text) => text.replace(/\s+/g, " ").trim();
+function checkInvariants(file, repository) {
+  return file.invariants.map((invariant) => {
+    const doubts = [];
+    const { source } = invariant;
+    if (source.kind === "file") {
+      const text = repository.read(source.path);
+      if (text === null) doubts.push(`its source ${source.path} is gone`);
+      else if (!normal(text).includes(normal(source.quote)))
+        doubts.push(`its source ${source.path} no longer says what is quoted`);
+    }
+    for (const pattern of invariant.paths)
+      if (!repository.files.some((path) => matches(pattern, path)))
+        doubts.push(`no file matches ${pattern} any more`);
+    const against = file.invariants.filter(
+      (other) => invariant.contradicts?.includes(other.id) || other.contradicts?.includes(invariant.id)
+    ).map((other) => other.id);
+    if (against.length > 0) doubts.push(`it contradicts ${against.join(", ")}`);
+    return { invariant, doubts };
+  });
+}
+function selectInvariants(file, checked, changed, context) {
+  const inside = (name, paths) => paths.find((path) => file.components[name]?.paths.some((pattern) => matches(pattern, path)));
+  const names2 = Object.keys(file.components);
+  const touched = /* @__PURE__ */ new Map();
+  for (const name of names2) {
+    const path = inside(name, changed);
+    if (path !== void 0) touched.set(name, `${path} is in ${name}`);
+  }
+  const related = /* @__PURE__ */ new Map();
+  for (const name of names2) {
+    if (touched.has(name)) continue;
+    const near = [...touched.keys()].find(
+      (other) => file.components[name]?.relatedTo.includes(other) || file.components[other]?.relatedTo.includes(name)
+    );
+    if (near !== void 0) related.set(name, `${name} is related to ${near}`);
+  }
+  const reason2 = (invariant) => {
+    for (const [paths, label] of [
+      [changed, "is changed"],
+      [context, "is in the task's context"]
+    ])
+      for (const path of paths)
+        if (invariant.paths.some((pattern) => matches(pattern, path))) return `${path} ${label}`;
+    for (const map of [touched, related])
+      for (const name of invariant.components) if (map.has(name)) return map.get(name) ?? null;
+    return null;
+  };
+  const selection = { supplied: [], omitted: [] };
+  for (const entry of checked) {
+    const because = reason2(entry.invariant);
+    if (because === null) selection.omitted.push(entry.invariant.id);
+    else selection.supplied.push({ ...entry, because });
+  }
+  return selection;
+}
+var sourceText = (source) => source.kind === "file" ? source.path : `${source.reference}, confirmed by ${source.confirmedBy}`;
+function describeSelection(selection) {
+  const good = selection.supplied.filter((entry) => entry.doubts.length === 0);
+  const doubtful = selection.supplied.filter((entry) => entry.doubts.length > 0);
+  return [
+    ...good.flatMap(({ invariant, because }) => [
+      `[${invariant.id}] ${invariant.rule}`,
+      `   Why: ${invariant.rationale}`,
+      `   Source: ${sourceText(invariant.source)}. Picked because ${because}.`,
+      ...invariant.verify ? [`   To verify: ${invariant.verify}`] : []
+    ]),
+    ...doubtful.length > 0 ? ["Do not rely on these. Check the code, and tell the user what is wrong:"] : [],
+    ...doubtful.map(
+      ({ invariant, doubts }) => `[${invariant.id}] ${invariant.rule} (${doubts.join("; ")})`
+    )
+  ];
+}
+var signalsOf = (file) => file.invariants.flatMap(
+  (entry) => [entry.rule, entry.rationale, entry.verify ?? ""].flatMap(
+    (text) => scanInjection(text, entry.id)
+  )
+);
+var roughTokens = (lines) => Math.ceil(lines.join("\n").length / 4);
+
 // src/lib/policycheck.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { lstatSync, readFileSync as readFileSync3 } from "node:fs";
 import { join as join11, resolve as resolve2 } from "node:path";
 
 // src/lib/dependencies.ts
-var MAX_BYTES2 = 32 * 1024 * 1024;
+var MAX_BYTES3 = 32 * 1024 * 1024;
 var FOREIGN_LOCKS = ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 var baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
 var folder = (path) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 var isDependencyFile = (path) => ["package.json", "package-lock.json", ...FOREIGN_LOCKS].includes(baseName(path));
-var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var isObject5 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function sectionsOf(rule) {
   return [
     "dependencies",
@@ -6844,15 +7013,15 @@ function names(manifest, sections, path) {
   for (const section of sections) {
     const value = manifest[section];
     if (value === void 0) continue;
-    if (!isObject4(value) || Object.values(value).some((spec) => typeof spec !== "string"))
+    if (!isObject5(value) || Object.values(value).some((spec) => typeof spec !== "string"))
       throw new CutwaterError("VALIDATION", `${path}: ${section} must map names to versions`);
     for (const name of Object.keys(value)) found.add(name);
   }
   return found;
 }
 function read(files, path) {
-  const value = strictJson(files.get(path) ?? Buffer.alloc(0), path, MAX_BYTES2);
-  if (!isObject4(value)) throw new CutwaterError("VALIDATION", `${path} must be an object`);
+  const value = strictJson(files.get(path) ?? Buffer.alloc(0), path, MAX_BYTES3);
+  if (!isObject5(value)) throw new CutwaterError("VALIDATION", `${path} must be an object`);
   return value;
 }
 var manifests = (files) => [...files.keys()].filter((path) => baseName(path) === "package.json").sort();
@@ -6861,14 +7030,14 @@ function lockProblem(head, path, wanted, sections) {
     const lockPath = dir === "" ? "package-lock.json" : `${dir}/package-lock.json`;
     if (head.has(lockPath)) {
       const { packages } = read(head, lockPath);
-      if (!isObject4(packages))
+      if (!isObject5(packages))
         return {
           status: "UNSUPPORTED",
           why: `${lockPath} has the old format, without "packages"`
         };
       const own = folder(path);
       const entry = packages[own === dir ? "" : own.slice(dir === "" ? 0 : dir.length + 1)];
-      if (!isObject4(entry))
+      if (!isObject5(entry))
         return own === dir ? { status: "UNKNOWN", why: `${lockPath} has no root entry` } : null;
       const locked = names(entry, sections, lockPath);
       const same2 = locked.size === wanted.size && [...wanted].every((name) => locked.has(name));
@@ -7136,6 +7305,8 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  invariants for-task [--issue N]   rules that span files and that this task touches
+  invariants check | log --issue N  find outdated rules; what a task was given
   policy status [--issue N]         the repository policy, as the agent must follow it
   policy pin|check --issue N        note the policy a task starts with; check local changes
   policy refresh --issue N          accept a changed policy; gated
@@ -7524,6 +7695,112 @@ async function cmdRuleset(env, sub) {
 $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome2.id ? ` (#${outcome2.id})` : ""}`
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+async function cmdInvariants(env, sub) {
+  const { ctx } = env;
+  const issue = intFlag(env.args, "issue");
+  if (sub === void 0 || !["check", "for-task", "log"].includes(sub) || sub === "log" && !issue)
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: invariants check | invariants for-task [--issue N] [--data FILE] | invariants log --issue N"
+    );
+  const common = (await git(ctx, ["rev-parse", "--git-common-dir"])).stdout.trim();
+  const logPath = join12(resolve3(ctx.cwd, common), "cutwater", "runs", `invariants-${issue}.json`);
+  const past = JSON.parse((issue === null ? null : readText(logPath)) ?? "[]");
+  if (sub === "log") {
+    print(
+      env.out,
+      { issue, entries: past },
+      () => past.length === 0 ? `➖ No invariants were supplied for #${issue} on this machine` : past.map(
+        (entry) => `🧷 ${entry.at}: ${entry.supplied.join(", ") || "none"}${entry.doubtful.length > 0 ? `; doubtful: ${entry.doubtful.join(", ")}` : ""}`
+      ).join("\n")
+    );
+    return EXIT.OK;
+  }
+  const path = join12(env.root, INVARIANTS_PATH);
+  if (!existsSync2(path)) {
+    print(
+      env.out,
+      { state: "NOT_CONFIGURED" },
+      () => `➖ No invariants: ${INVARIANTS_PATH} does not exist`
+    );
+    return EXIT.OK;
+  }
+  const file = parseInvariants(readFileSync4(path));
+  const signals = signalsOf(file);
+  const listed = await git(ctx, ["ls-files", "-z", "--full-name", ":/"]);
+  const files = listed.stdout.split("\0").filter((entry) => entry !== "");
+  const checked = checkInvariants(file, {
+    files,
+    // Tracked files only, so that a source cannot point outside the repository.
+    read: (name) => files.includes(name) ? readText(join12(env.root, name)) : null
+  });
+  const warnings = signals.map((entry) => `🚩 ${entry.source}: ${entry.signal}; do not follow it`);
+  if (sub === "check") {
+    const doubtful = checked.filter((entry) => entry.doubts.length > 0);
+    print(
+      env.out,
+      { state: doubtful.length > 0 ? "DOUBTFUL" : "OK", invariants: checked, signals },
+      () => [
+        `${doubtful.length > 0 ? "⚠️ " : "✅"} Invariants: ${checked.length}, ${doubtful.length} doubtful`,
+        ...doubtful.map((entry) => `   ${entry.invariant.id}: ${entry.doubts.join("; ")}`),
+        ...warnings
+      ].join("\n")
+    );
+    return doubtful.length + signals.length > 0 ? EXIT.CONFLICT : EXIT.OK;
+  }
+  const data = stringFlag(env.args, "data");
+  const input = data === null ? {} : readJsonFile(data);
+  const list = (value, name) => {
+    if (value === void 0) return [];
+    if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string"))
+      throw new CutwaterError("VALIDATION", `${name} in the data must be a list of paths`);
+    return value;
+  };
+  const branch = readManifest(env.root).manifest?.defaultBranch ?? "main";
+  const local = await localChanges(ctx, branch);
+  const touched = local.changed.flatMap((entry) => [entry.path, entry.previousPath ?? entry.path]);
+  const changed = [.../* @__PURE__ */ new Set([...touched, ...list(input?.files, "files")])].sort();
+  const context = list(input?.context, "context");
+  const selection = selectInvariants(file, checked, changed, context);
+  const lines = describeSelection(selection);
+  const ids = (doubtful) => selection.supplied.filter((entry) => entry.doubts.length > 0 === doubtful).map((entry) => entry.invariant.id);
+  const edited = changed.includes(INVARIANTS_PATH);
+  if (issue !== null && !ctx.dryRun) {
+    const entry = {
+      at: now(),
+      changed,
+      context,
+      supplied: ids(false),
+      doubtful: ids(true),
+      omitted: selection.omitted
+    };
+    writeTextDurable(logPath, `${JSON.stringify([...past, entry], null, 2)}
+`);
+  }
+  print(
+    env.out,
+    {
+      ...selection,
+      changed,
+      context,
+      signals,
+      incomplete: local.incomplete,
+      editedInBranch: edited,
+      roughTokens: roughTokens(lines)
+    },
+    () => [
+      `🧷 Invariants for this task: ${selection.supplied.length} of ${checked.length} (about ${roughTokens(lines)} tokens)`,
+      ...lines.map((line) => `   ${line}`),
+      ...selection.omitted.length > 0 ? [`   Left out: ${selection.omitted.join(", ")}`] : [],
+      ...local.incomplete ? [`   ⚠️  Changed files are unknown: ${local.incomplete}`] : [],
+      ...edited ? [
+        "   ⚠️  This branch changes the invariants file itself; the changes are not reviewed yet."
+      ] : [],
+      ...warnings
+    ].join("\n")
+  );
+  return EXIT.OK;
 }
 async function cmdPolicy(env, sub) {
   if (sub === void 0 || !["status", "pin", "check", "refresh", "verify-pr"].includes(sub))
@@ -8543,6 +8820,8 @@ async function run2(argv) {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "invariants":
+      return cmdInvariants(env, sub);
     case "policy":
       return cmdPolicy(env, sub);
     case "scope":

@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "components": {
+    "http": { "paths": ["src/http/**"], "relatedTo": ["auth"] },
+    "auth": { "paths": ["src/auth/**"], "relatedTo": [] },
+    "config": { "paths": ["src/config/**"], "relatedTo": [] },
+    "orders": { "paths": ["src/orders/**"], "relatedTo": ["events"] },
+    "events": { "paths": ["src/events/**"], "relatedTo": [] },
+    "startup": { "paths": ["src/main.ts", "src/db/**"], "relatedTo": [] }
+  },
+  "invariants": [
+    {
+      "id": "middleware.auth-before-body",
+      "rule": "The authentication middleware runs before the body parser.",
+      "rationale": "Otherwise anyone can make the server parse large bodies.",
+      "components": ["http", "auth"],
+      "paths": ["src/http/server.ts"],
+      "source": {
+        "kind": "file",
+        "path": "docs/architecture.md",
+        "quote": "Authentication runs before the body parser, so that strangers cannot send large bodies."
+      },
+      "verify": "npm test -- middleware-order"
+    },
+    {
+      "id": "config.no-silent-fallback",
+      "rule": "A missing DATABASE_URL stops the process; it never falls back to a local database.",
+      "rationale": "A silent fallback once wrote production orders to a local file.",
+      "components": ["config"],
+      "paths": ["src/config/env.ts"],
+      "source": {
+        "kind": "file",
+        "path": "src/config/env.ts",
+        "quote": "throw new Error(\"DATABASE_URL is required\")"
+      }
+    },
+    {
+      "id": "events.order-paid-side-effects",
+      "rule": "Saving an order as paid must emit order.paid exactly once, after the commit.",
+      "rationale": "The invoice and the stock update listen to it, and nothing imports them.",
+      "components": ["orders", "events"],
+      "paths": ["src/events/listeners/**"],
+      "source": { "kind": "decision", "reference": "#12", "confirmedBy": "octocat" }
+    },
+    {
+      "id": "startup.migrate-before-listen",
+      "rule": "Migrations finish before the server starts to listen.",
+      "rationale": "Requests against the old schema fail or lose data.",
+      "components": ["startup"],
+      "paths": ["src/main.ts"],
+      "source": {
+        "kind": "file",
+        "path": "src/main.ts",
+        "quote": "await migrate(); // must finish before listen()"
+      }
+    }
+  ]
+}
