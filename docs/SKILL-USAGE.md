@@ -110,7 +110,7 @@ Rules in a skill are requests, not guarantees. For hard enforcement:
 | `preflight` exits 3 | gh is missing or logged out: install it, then `gh auth login` |
 | `⚠️ missing scope "workflow"` | Pushing workflow files will fail: `gh auth refresh -s workflow` |
 | `apply` exits 2 | Gated entries need your yes: the agent should show each diff and re-run with `--yes <ids>` |
-| `apply` exits 4 | A file changed after the plan was made: re-run `plan` |
+| `apply` exits 4 | A file changed after the plan was made. It was left alone and the other approved files were applied: re-run `plan` for the rest |
 | `ruleset ensure` fails with a scope error | Rulesets need Administration write on the repository; the skill continues in report-only mode |
 | Wiki step stops | GitHub needs the first wiki page created in the web UI: create it, then say "continue" |
 | `FORBIDDEN … pinned to` | The helper refused to act on a repository other than the one in the manifest; this is intentional |
