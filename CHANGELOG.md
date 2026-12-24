@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- With a recorded bot, the helper runs each gh call as the bot and falls back to your account only for calls GitHub closes to all Apps, such as Projects of a personal account. Each fallback is announced, and a missing App permission is named instead of being worked around ([#40](https://github.com/YourAKShaw/CutWater/issues/40)).
 - Setup asks whether to run as your own GitHub App bot. `cw bot guide` prints the steps for your repository, `cw bot verify --record` checks and records the bot, `cw bot token` mints a one-hour token for one repository, and audit item A20 flags a broken bot ([#41](https://github.com/YourAKShaw/CutWater/issues/41)).
 - Setup can seed a new board with up to seven user-approved issues and a "repository setup" issue that the setup PR closes. `cw issue seed` creates them as one gated batch that resumes without duplicates ([#17](https://github.com/YourAKShaw/CutWater/issues/17)).
 - `cw status` shows the GitHub Project: cards per Status, your cards, and every issue whose board values disagree with its labels or that has no card, each with the fix command ([#18](https://github.com/YourAKShaw/CutWater/issues/18)).

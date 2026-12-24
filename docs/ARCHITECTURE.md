@@ -67,6 +67,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/project.ts` | GitHub Projects: the wanted board, the live board and the entries between them ([ADR 0010](adr/0010-github-projects.md)) |
 | `lib/sync.ts` | Labels → board Status and Priority, one way, with the drift guard |
 | `lib/bot.ts` | The user's GitHub App: guide, live check and one-repository tokens; the only direct network calls ([ADR 0012](adr/0012-bot-identity.md)) |
+| `lib/identity.ts` | Which account runs each gh call: the table, the fallback line and the permission fix ([ADR 0013](adr/0013-identity-per-action.md)) |
 | `lib/seed.ts` | The approved first batch of issues: checked together, created with stable keys |
 | `lib/board.ts` | The board section of `cw status`: counts, your cards, drift from labels |
 | `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |
