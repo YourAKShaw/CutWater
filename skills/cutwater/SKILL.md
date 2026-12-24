@@ -99,9 +99,11 @@ Copy this checklist into your working notes for each task. Full rules and body s
 [ ] 2. Branch: fetch, switch to default, pull --ff-only → cw branch-name → git switch -c
 [ ] 3. Work: small commits; cw lint-commit --issue N before each; reference #N
 [ ] 4. Scope change? Classify it (below) and record it on the issue before continuing
-[ ] 5. PR: push -u → cw body pr → gh pr create (--draft while WIP) → cw react rocket
+[ ] 5. PR: push -u → cw body pr → gh pr create --draft → cw react rocket → CI green (or no CI): gh pr ready
 [ ] 6. Report the PR URL and say: "Ready for your review — I will not merge."
 ```
+
+PRs open as **drafts** and become ready only when the work is done and every check on the head commit passed, so review bots run once per round. Changes requested: `gh pr ready --undo` first, then push fixes, then ready again.
 
 Every `gh` command passes `--repo <owner/name>` from preflight.
 
