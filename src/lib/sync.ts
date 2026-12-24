@@ -10,9 +10,9 @@
  * Every problem ends in a `skipped` result. The task loop never stops here.
  */
 import { CutwaterError } from "./errors.ts";
-import { gh, ghJson, graphql, type ExecContext } from "./exec.ts";
+import { gh, graphql, type ExecContext } from "./exec.ts";
 import type { Manifest, ManifestProject, PRIORITY_OPTIONS, STATUS_OPTIONS } from "./manifest.ts";
-import { FIELD_SPECS } from "./project.ts";
+import { FIELD_SPECS, observeBoardId } from "./project.ts";
 
 export type StatusKey = (typeof STATUS_OPTIONS)[number];
 export type PriorityKey = (typeof PRIORITY_OPTIONS)[number];
@@ -64,7 +64,10 @@ interface ThreadItem {
 }
 
 /** The value an item has in one field of this board, or null when it is empty. */
-export function valueOf(item: BoardItem, fieldId: string): { id: string; name: string } | null {
+export function valueOf(
+  item: Pick<BoardItem, "fieldValues">,
+  fieldId: string,
+): { id: string; name: string } | null {
   const value = item.fieldValues.nodes.find((node) => node.field?.id === fieldId);
   return value?.optionId === undefined ? null : { id: value.optionId, name: value.name ?? "" };
 }
@@ -116,7 +119,7 @@ export async function syncProject(
         : "nothing to do: Projects are off",
     );
   try {
-    await verifyBoard(ctx, project);
+    await observeBoardId(ctx, project);
     const thread = await readThreadItem(ctx, repo, opts.number);
     if ((thread.__typename === "PullRequest") !== (opts.kind === "pr"))
       return skipped(
@@ -162,19 +165,6 @@ export async function syncProject(
         : error.remediation,
     );
   }
-}
-
-/** The recorded board must still be the owner's; only then may its items be edited. */
-async function verifyBoard(ctx: ExecContext, project: ManifestProject): Promise<void> {
-  const view = await ghJson<{ id: string; closed: boolean }>(ctx, [
-    ...["project", "view", String(project.number), "--owner", project.owner, "--format", "json"],
-  ]);
-  if (view.id !== project.id || view.closed)
-    throw new CutwaterError(
-      "CONFLICT",
-      `Project #${project.number} is ${view.closed ? "closed" : "not the recorded board"}`,
-    );
-  ctx.projectIds.add(project.id);
 }
 
 async function readThreadItem(ctx: ExecContext, repo: string, number: number): Promise<ThreadItem> {

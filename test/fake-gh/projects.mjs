@@ -380,6 +380,33 @@ export function handleGraphql(state, input) {
       data: { updateProjectV2Field: { projectV2Field: { id: field.id, options: field.options } } },
     });
   }
+  if (name === "CutwaterBoardItems") {
+    const project = all.find((p) => p.id === variables.id);
+    if (!project) return missingNode(variables.id);
+    const start = Number(variables.after ?? 0);
+    const end = start + 100;
+    const nodes = project.items.slice(start, end).map((item) => {
+      const found = content(state, item.contentUrl);
+      const { title, url, assignees } = found?.record ?? {};
+      const node =
+        found && threadNode(state, found.record, found.type === "PullRequest", found.repo);
+      return {
+        id: item.id,
+        isArchived: false,
+        content: node && {
+          ...{ __typename: node.__typename, number: node.number, state: node.state, title, url },
+          repository: { nameWithOwner: found.repo },
+          labels: node.labels,
+          assignees: { nodes: assignees ?? [] },
+        },
+        fieldValues: { nodes: selectValues(project, item.fieldValues) },
+      };
+    });
+    const pageInfo = { hasNextPage: end < project.items.length, endCursor: String(end) };
+    return json({
+      data: { node: { items: { totalCount: project.items.length, pageInfo, nodes } } },
+    });
+  }
   if (name === "CutwaterThreadItem") {
     const repo = state.repos[`${variables.owner}/${variables.name}`];
     const isPull = repo?.pulls.some((p) => p.number === variables.number);

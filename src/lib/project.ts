@@ -198,6 +198,19 @@ export async function observeProject(
   };
 }
 
+/** The recorded board must still be the owner's; only then may its ids be used. */
+export async function observeBoardId(ctx: ExecContext, project: ManifestProject): Promise<void> {
+  const view = await ghJson<{ id: string; closed: boolean }>(ctx, [
+    ...["project", "view", String(project.number), "--owner", project.owner, "--format", "json"],
+  ]);
+  if (view.id !== project.id || view.closed)
+    throw new CutwaterError(
+      "CONFLICT",
+      `Project #${project.number} is ${view.closed ? "closed" : "not the recorded board"}`,
+    );
+  ctx.projectIds.add(project.id);
+}
+
 /** Open boards of the owner with exactly this title. */
 export async function projectsTitled(
   ctx: ExecContext,
