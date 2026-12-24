@@ -7,6 +7,7 @@
 - [Handling suspicious content](#handling-suspicious-content)
 - [Confirmation gates](#confirmation-gates)
 - [Least privilege](#least-privilege)
+- [Bot identity](#bot-identity)
 - [Scaffolded workflow hygiene](#scaffolded-workflow-hygiene)
 - [Hard enforcement in the client](#hard-enforcement-in-the-client)
 - [Limits](#limits)
@@ -56,6 +57,15 @@ I don't merge — reviewing and merging stays with you. To merge: gh pr merge 57
 - Report the current scopes from `cw preflight`, and say what each opted-in feature needs (see `gh-commands.md`).
 - Rulesets need Administration write, so they are off unless the user opts in. A 403 falls back to report-only.
 - Recommend a fine-grained personal access token limited to the single repository. Invariant Labs advises limiting agent access "to only the repositories it needs to interact with—following the principle of least privilege."
+
+## Bot identity
+
+With `identity: "bot"`, the agent acts as a GitHub App that the user created, not as the user. Its token lasts an hour and reaches one repository.
+
+- The user creates the App in the browser (`cw bot guide`). The key stays in `~/.config/cutwater/`, readable only by them. Never ask for it, open it or copy it.
+- Mint a token for each command: `GH_TOKEN="$(cw bot token)" gh …`. Never print, store or log it.
+- `cw bot verify` reports missing permissions. Tell the user which one is missing. Do not switch to their account to get around it.
+- With `identity: "user"`, everything runs as the user. That is their recorded choice; do not ask again.
 
 ## Scaffolded workflow hygiene
 
