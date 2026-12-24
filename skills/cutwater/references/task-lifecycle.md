@@ -48,6 +48,17 @@ Every `gh` command passes `--repo <owner/name>` from preflight. Write bodies to 
      --body-file <tmp>/issue.md [--milestone "v1.0"] [--area auth] [--kind epic]
    ```
 
+   **Interrupted?** Run the same command again, or `cw issue recover`. Each request is recorded in the clone before it is sent and marked in the issue body, so a re-run finds the issue instead of making a second one. Act on the reported status:
+
+   | Status | Do |
+   | :--- | :--- |
+   | `created`, `recovered`, `already-confirmed` | Use that issue number |
+   | `not-started` | `cw issue ensure --intent <id>` |
+   | `unknown` (exit 5) | Never create it again. Ask the user to look for the issue on GitHub; only if they confirm it is absent, `cw issue abandon --intent <id> --yes abandon` |
+   | `conflict` (exit 4) | Show the evidence and let the user decide |
+
+   When creating several issues from one approved list, give each a stable `--key` (for example `seed/<goal>`), so an interrupted batch resumes without repeating any. Use `--force-new` only when the user wants a second, identical issue.
+
    Never use raw `gh issue create`: it lets a type, priority or milestone go missing. The helper checks the title, scans for secrets, adds `type:`, `priority:` and `status: in-progress`, and assigns you (a bot login assigns nobody; pass `--assignee <login>`). Pick the priority from what the user said, and ask if it is unclear. The milestone defaults to the only open one; with several open, `--milestone` is required. An `--area` or `--kind` label must already exist.
 
    Title format: `<gitmoji> <type>(<scope>)[!]: <summary>`, at most 72 characters, for example `✨ feat(auth): …`, `🐛 fix(api): …`. In a tracker-linked repository, `<gitmoji> [<ticket>] <type>(<scope>): <summary>` with exactly one verbatim key. `cw issue create` refuses a title that breaks it; `cw lint-title --title "<title>"` checks one on its own. Full rules: the target repository's CONTRIBUTING, or [CutWater's issue title convention](https://github.com/YourAKShaw/CutWater/blob/main/.github/CONTRIBUTING.md).
