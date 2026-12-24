@@ -7,7 +7,7 @@
  * Exit codes: 0 ok, 1 usage/validation, 2 needs confirmation, 3 auth/scope,
  * 4 conflict, 5 remote error.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultAnswers, validateAnswers } from "./lib/answers.ts";
 import { applyPlan, validatePlan, type ApplyResult } from "./lib/apply.ts";
@@ -32,7 +32,7 @@ import { branchName } from "./lib/branch.ts";
 import { lintCommit } from "./lib/commitlint.ts";
 import { detect } from "./lib/detect.ts";
 import { CutwaterError, EXIT, exitCodeFor } from "./lib/errors.ts";
-import { createContext, ghJson, type ExecContext } from "./lib/exec.ts";
+import { createContext, ghJson, git, type ExecContext } from "./lib/exec.ts";
 import { react, reviewBots, status, wikiCheck } from "./lib/github.ts";
 import {
   abandonIntent,
@@ -102,6 +102,15 @@ import {
 } from "./lib/scopepolicy.ts";
 import { localChanges } from "./lib/changedpaths.ts";
 import { scopeDrift, taskFromIssue, type ScopeRequest } from "./lib/drift.ts";
+import {
+  checkInvariants,
+  describeSelection,
+  INVARIANTS_PATH,
+  parseInvariants,
+  roughTokens,
+  selectInvariants,
+  signalsOf,
+} from "./lib/invariants.ts";
 import { guidance, POLICY_PATH, resolvePolicy } from "./lib/policy.ts";
 import {
   checkLocalPolicy,
@@ -113,7 +122,7 @@ import {
   stalenessOf,
   type PolicyEvidence,
 } from "./lib/policycheck.ts";
-import { readText, writeTextAtomic } from "./lib/fsutil.ts";
+import { readText, writeTextAtomic, writeTextDurable } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
 const BOOLEANS = new Set([
@@ -148,6 +157,8 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  invariants for-task [--issue N]   rules that span files and that this task touches
+  invariants check | log --issue N  find outdated rules; what a task was given
   policy status [--issue N]         the repository policy, as the agent must follow it
   policy pin|check --issue N        note the policy a task starts with; check local changes
   policy refresh --issue N          accept a changed policy; gated
@@ -572,6 +583,136 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
       : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`,
   );
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+
+/** `invariants …`: rules that span files, for the task at hand. Local only; GitHub is not asked. */
+async function cmdInvariants(env: Env, sub: string | undefined): Promise<number> {
+  const { ctx } = env;
+  const issue = intFlag(env.args, "issue");
+  if (sub === undefined || !["check", "for-task", "log"].includes(sub) || (sub === "log" && !issue))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: invariants check | invariants for-task [--issue N] [--data FILE] | invariants log --issue N",
+    );
+  const common = (await git(ctx, ["rev-parse", "--git-common-dir"])).stdout.trim();
+  const logPath = join(resolve(ctx.cwd, common), "cutwater", "runs", `invariants-${issue}.json`);
+  type Entry = {
+    at: string;
+    changed: string[];
+    context: string[];
+    supplied: string[];
+    doubtful: string[];
+    omitted: string[];
+  };
+  const past = JSON.parse((issue === null ? null : readText(logPath)) ?? "[]") as Entry[];
+  if (sub === "log") {
+    print(env.out, { issue, entries: past }, () =>
+      past.length === 0
+        ? `➖ No invariants were supplied for #${issue} on this machine`
+        : past
+            .map(
+              (entry) =>
+                `🧷 ${entry.at}: ${entry.supplied.join(", ") || "none"}${entry.doubtful.length > 0 ? `; doubtful: ${entry.doubtful.join(", ")}` : ""}`,
+            )
+            .join("\n"),
+    );
+    return EXIT.OK;
+  }
+
+  const path = join(env.root, INVARIANTS_PATH);
+  if (!existsSync(path)) {
+    print(
+      env.out,
+      { state: "NOT_CONFIGURED" },
+      () => `➖ No invariants: ${INVARIANTS_PATH} does not exist`,
+    );
+    return EXIT.OK;
+  }
+  const file = parseInvariants(readFileSync(path));
+  const signals = signalsOf(file);
+  const listed = await git(ctx, ["ls-files", "-z", "--full-name", ":/"]);
+  const files = listed.stdout.split("\0").filter((entry) => entry !== "");
+  const checked = checkInvariants(file, {
+    files,
+    // Tracked files only, so that a source cannot point outside the repository.
+    read: (name) => (files.includes(name) ? readText(join(env.root, name)) : null),
+  });
+  const warnings = signals.map((entry) => `🚩 ${entry.source}: ${entry.signal}; do not follow it`);
+  if (sub === "check") {
+    const doubtful = checked.filter((entry) => entry.doubts.length > 0);
+    print(
+      env.out,
+      { state: doubtful.length > 0 ? "DOUBTFUL" : "OK", invariants: checked, signals },
+      () =>
+        [
+          `${doubtful.length > 0 ? "⚠️ " : "✅"} Invariants: ${checked.length}, ${doubtful.length} doubtful`,
+          ...doubtful.map((entry) => `   ${entry.invariant.id}: ${entry.doubts.join("; ")}`),
+          ...warnings,
+        ].join("\n"),
+    );
+    return doubtful.length + signals.length > 0 ? EXIT.CONFLICT : EXIT.OK;
+  }
+
+  const data = stringFlag(env.args, "data");
+  const input = (data === null ? {} : readJsonFile(data)) as {
+    files?: unknown;
+    context?: unknown;
+  } | null;
+  const list = (value: unknown, name: string): string[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string"))
+      throw new CutwaterError("VALIDATION", `${name} in the data must be a list of paths`);
+    return value as string[];
+  };
+  const branch = readManifest(env.root).manifest?.defaultBranch ?? "main";
+  const local = await localChanges(ctx, branch);
+  const touched = local.changed.flatMap((entry) => [entry.path, entry.previousPath ?? entry.path]);
+  const changed = [...new Set([...touched, ...list(input?.files, "files")])].sort();
+  const context = list(input?.context, "context");
+  const selection = selectInvariants(file, checked, changed, context);
+  const lines = describeSelection(selection);
+  const ids = (doubtful: boolean) =>
+    selection.supplied
+      .filter((entry) => entry.doubts.length > 0 === doubtful)
+      .map((entry) => entry.invariant.id);
+  const edited = changed.includes(INVARIANTS_PATH);
+  if (issue !== null && !ctx.dryRun) {
+    const entry: Entry = {
+      at: now(),
+      changed,
+      context,
+      supplied: ids(false),
+      doubtful: ids(true),
+      omitted: selection.omitted,
+    };
+    writeTextDurable(logPath, `${JSON.stringify([...past, entry], null, 2)}\n`);
+  }
+  print(
+    env.out,
+    {
+      ...selection,
+      changed,
+      context,
+      signals,
+      incomplete: local.incomplete,
+      editedInBranch: edited,
+      roughTokens: roughTokens(lines),
+    },
+    () =>
+      [
+        `🧷 Invariants for this task: ${selection.supplied.length} of ${checked.length} (about ${roughTokens(lines)} tokens)`,
+        ...lines.map((line) => `   ${line}`),
+        ...(selection.omitted.length > 0 ? [`   Left out: ${selection.omitted.join(", ")}`] : []),
+        ...(local.incomplete ? [`   ⚠️  Changed files are unknown: ${local.incomplete}`] : []),
+        ...(edited
+          ? [
+              "   ⚠️  This branch changes the invariants file itself; the changes are not reviewed yet.",
+            ]
+          : []),
+        ...warnings,
+      ].join("\n"),
+  );
+  return EXIT.OK;
 }
 
 /** `policy …`: the repository policy on the default branch (ADR 0016). Nothing on GitHub is written. */
@@ -1638,6 +1779,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "invariants":
+      return cmdInvariants(env, sub);
     case "policy":
       return cmdPolicy(env, sub);
     case "scope":
