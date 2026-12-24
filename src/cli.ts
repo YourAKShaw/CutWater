@@ -207,16 +207,22 @@ function humanPlan(plan: Plan): string {
   return lines.join("\n");
 }
 
+const shortHash = (hash: string | null | undefined) => (hash ? hash.slice(0, 12) : "no file");
+
 function humanApply(result: ApplyResult): string {
   if (result.status === "needs-confirmation") {
     return `🔒 Needs confirmation for: ${result.pendingConfirmation.join(", ")}\nShow the user each diff, then re-run with --yes <ids> (or --yes none to decline all).`;
   }
   const lines = [
-    `${result.status === "failed" ? "❌" : "✅"} ${result.status}: ${result.changes} change(s); manifest ${result.manifest}`,
+    `${{ failed: "❌", partial: "⚠️ " }[result.status as string] ?? "✅"} ${result.status}: ${result.changes} change(s); manifest ${result.manifest}`,
   ];
   for (const item of result.results) {
-    if (item.result !== "skipped")
-      lines.push(`  ${item.result.padEnd(8)} ${item.id}${item.detail ? ` — ${item.detail}` : ""}`);
+    if (item.result === "skipped") continue;
+    lines.push(`  ${item.result.padEnd(8)} ${item.id}${item.detail ? ` — ${item.detail}` : ""}`);
+    if (item.result === "conflict")
+      lines.push(
+        `           expected ${shortHash(item.expected)}, found ${shortHash(item.observed)}`,
+      );
   }
   for (const command of result.plannedCommands) lines.push(`  would run: ${command.join(" ")}`);
   for (const failure of result.failures) lines.push(`  ❌ ${failure}`);
@@ -394,8 +400,8 @@ async function cmdApply(env: Env): Promise<number> {
   });
   print(env.out, result, () => humanApply(result));
   if (result.status === "needs-confirmation") return EXIT.NEEDS_CONFIRMATION;
-  if (result.status === "failed")
-    return result.failures.some((f) => f.includes("changed on disk")) ? EXIT.CONFLICT : EXIT.REMOTE;
+  if (result.status === "partial") return EXIT.CONFLICT;
+  if (result.status === "failed") return EXIT.REMOTE;
   return EXIT.OK;
 }
 

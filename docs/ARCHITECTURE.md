@@ -96,7 +96,10 @@ flowchart LR
 - Labels are diffed by name, color and description, and only differences are upserted with `--force`.
 - The manifest's `updatedAt` changes only when its content changes, so a no-op run leaves it byte-identical.
 - The ruleset is looked up by name or by its `~DEFAULT_BRANCH` target, and compared semantically before any POST or PUT.
-- `apply` re-checks each file's hash immediately before writing it (compare-and-set) and aborts that entry if the file changed after planning.
+- `apply` checks each file on its own, immediately before writing it (compare-and-set). A file that changed after planning is a `conflict`: it is left alone and reported with the expected and the found hash, while every other approved file still applies. The result is `partial` (exit 4), and the manifest is not written until a plan completes.
+- Running the same plan again is safe. Files already in place are `already-current`, and a file edited since the first run is a new conflict, never overwritten. Approval is per file and is checked first, so a partial run never widens it.
+
+**Concurrency limits.** Setup files are local; `apply` does not use GitHub's contents API. A create uses an exclusive link, so it can never replace a file that appeared meanwhile. An update re-checks the hash and then renames, which leaves a window of microseconds that no portable file API closes. Hashes ignore line endings, so a change of line endings alone is not a conflict.
 
 The integration tests run setup twice through the real bundle and assert zero API mutations and a byte-identical manifest on the second run.
 

@@ -4,13 +4,17 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  constants,
+  copyFileSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -65,6 +69,57 @@ export function writeTextAtomic(path: string, text: string): void {
   const tmp = `${path}.cutwater-${process.pid}.tmp`;
   writeFileSync(tmp, text, "utf8");
   renameSync(tmp, path);
+}
+
+/** Hash of a file as compare-and-set sees it; null when it does not exist. */
+export function identityOf(path: string): string | null {
+  const text = readText(path);
+  return text === null ? null : sha256(text);
+}
+
+/**
+ * Write `text` only if the file still has the identity `expected` (null: it
+ * must not exist). The new content is prepared first and the identity checked
+ * last, right before the switch. A create can never replace a file, because
+ * linking fails if the path exists. For an update a tiny window remains
+ * between the check and the rename: no portable file API closes it.
+ * Returns the identity found when it does not match, or true when written.
+ */
+export function writeIfUnchanged(
+  path: string,
+  text: string,
+  expected: string | null,
+): true | { observed: string | null } {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.cutwater-${process.pid}.tmp`;
+  writeFileSync(tmp, text, "utf8");
+  try {
+    const observed = identityOf(path);
+    if (observed !== expected) return { observed };
+    if (expected !== null) {
+      renameSync(tmp, path);
+      return true;
+    }
+    try {
+      createExclusive(tmp, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return { observed: identityOf(path) };
+    }
+    return true;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function createExclusive(from: string, to: string): void {
+  try {
+    linkSync(from, to);
+  } catch (error) {
+    // Some filesystems have no hard links; an exclusive copy still refuses to overwrite.
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    copyFileSync(from, to, constants.COPYFILE_EXCL);
+  }
 }
 
 /**

@@ -133,13 +133,17 @@ import { basename, join as join2 } from "node:path";
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  constants,
+  copyFileSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   writeSync
@@ -184,6 +188,40 @@ function writeTextAtomic(path, text) {
   const tmp = `${path}.cutwater-${process.pid}.tmp`;
   writeFileSync(tmp, text, "utf8");
   renameSync(tmp, path);
+}
+function identityOf(path) {
+  const text = readText(path);
+  return text === null ? null : sha256(text);
+}
+function writeIfUnchanged(path, text, expected) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.cutwater-${process.pid}.tmp`;
+  writeFileSync(tmp, text, "utf8");
+  try {
+    const observed = identityOf(path);
+    if (observed !== expected) return { observed };
+    if (expected !== null) {
+      renameSync(tmp, path);
+      return true;
+    }
+    try {
+      createExclusive(tmp, path);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      return { observed: identityOf(path) };
+    }
+    return true;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+function createExclusive(from, to) {
+  try {
+    linkSync(from, to);
+  } catch (error) {
+    if (error.code === "EEXIST") throw error;
+    copyFileSync(from, to, constants.COPYFILE_EXCL);
+  }
 }
 function writeTextDurable(path, text) {
   const dir = dirname(path);
@@ -1478,20 +1516,6 @@ function templateVars(answers, root) {
 // src/lib/apply.ts
 import { join as join5 } from "node:path";
 
-// src/lib/coderabbit.ts
-var CODERABBIT_REFERENCE = "references/coderabbit.md";
-function coderabbitNextSteps(answers) {
-  if (answers.coderabbit === void 0 || answers.coderabbit === "off") return [];
-  return [
-    "CodeRabbit next steps (user actions; details in " + CODERABBIT_REFERENCE + "):",
-    "1. Install the CodeRabbit GitHub App on the repository.",
-    "2. If a bot opens the PRs, assign it a review seat in CodeRabbit Team Management (may be billed).",
-    "3. Commit the CodeRabbit config with the setup.",
-    "4. Keep CodeRabbit out of the ruleset's required checks.",
-    "5. Optional: install the CodeRabbit CLI and run `cr auth login` yourself."
-  ];
-}
-
 // src/lib/manifest.ts
 import { join as join4 } from "node:path";
 
@@ -1802,6 +1826,283 @@ function serializeManifest(manifest) {
 `;
 }
 
+// src/lib/preflight.ts
+function parseGithubRemote(url) {
+  const match = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::\d+)?\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(
+    url.trim()
+  );
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+async function gitInfo(ctx) {
+  const inside = await git(ctx, ["rev-parse", "--is-inside-work-tree"], { allowFailure: true });
+  if (inside.code !== 0 || inside.stdout.trim() !== "true") {
+    return {
+      insideWorkTree: false,
+      root: null,
+      hasCommits: false,
+      branch: null,
+      originUrl: null,
+      originRepo: null
+    };
+  }
+  const root = (await git(ctx, ["rev-parse", "--show-toplevel"])).stdout.trim();
+  const head = await git(ctx, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowFailure: true });
+  const branch = await git(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+    allowFailure: true
+  });
+  const origin = await git(ctx, ["remote", "get-url", "origin"], { allowFailure: true });
+  const originUrl = origin.code === 0 ? origin.stdout.trim() : null;
+  return {
+    insideWorkTree: true,
+    root,
+    hasCommits: head.code === 0,
+    branch: branch.code === 0 ? branch.stdout.trim() : null,
+    originUrl,
+    originRepo: originUrl ? parseGithubRemote(originUrl) : null
+  };
+}
+function activeBlock(statusText) {
+  const blocks = statusText.split(/\n(?=\s*[✓X!] .*account )/);
+  return blocks.find((block) => /Active account:\s*true/.test(block)) ?? statusText;
+}
+function parseScopes(statusText) {
+  const match = /Token scopes:\s*(.*)/.exec(activeBlock(statusText));
+  if (!match) return null;
+  const raw = (match[1] ?? "").trim();
+  if (raw === "" || raw.toLowerCase() === "none") return [];
+  return raw.split(",").map((scope) => scope.trim().replace(/^['"]|['"]$/g, "")).filter((scope) => scope !== "");
+}
+async function authInfo(ctx) {
+  let versionOutput;
+  try {
+    versionOutput = (await gh(ctx, ["--version"], { allowFailure: true })).stdout;
+  } catch (error) {
+    if (error instanceof CutwaterError)
+      return { installed: false, authenticated: false, version: null, scopes: null };
+    throw error;
+  }
+  const version = /gh version (\S+)/.exec(versionOutput)?.[1] ?? null;
+  const status2 = await gh(ctx, ["auth", "status"], { allowFailure: true });
+  const text = `${status2.stdout}
+${status2.stderr}`;
+  return { installed: true, authenticated: status2.code === 0, version, scopes: parseScopes(text) };
+}
+function parseActiveAccount(statusText, host = "github.com") {
+  let current = null;
+  for (const line of statusText.split("\n")) {
+    const account = /Logged in to (\S+) account (\S+)/.exec(line);
+    if (account)
+      current = account[1]?.toLowerCase() === host.toLowerCase() ? account[2] ?? null : null;
+    else if (/Active account:\s*true/.test(line) && current !== null) return current;
+  }
+  return null;
+}
+function isBotLogin(login) {
+  return /^[A-Za-z0-9-]+\[bot\]$/.test(login);
+}
+async function viewerLogin(ctx) {
+  const result = await gh(ctx, ["api", "user"], { allowFailure: true });
+  let login;
+  if (result.code === 0) {
+    login = JSON.parse(result.stdout).login;
+  } else if (/not accessible by integration/i.test(result.stderr)) {
+    const status2 = await gh(ctx, ["auth", "status"], { allowFailure: true });
+    login = parseActiveAccount(
+      `${status2.stdout}
+${status2.stderr}`,
+      process.env.GH_HOST || "github.com"
+    );
+    if (typeof login !== "string" || !isBotLogin(login))
+      throw new CutwaterError(
+        "AUTH",
+        "gh api user is closed to this token and gh auth status names no bot account"
+      );
+  } else {
+    login = JSON.parse((await gh(ctx, ["api", "user"])).stdout).login;
+  }
+  if (typeof login !== "string" || login === "")
+    throw new CutwaterError("AUTH", "gh api user returned no login");
+  ctx.viewer = login;
+  return login;
+}
+async function repoView(ctx, repo) {
+  const result = await gh(
+    ctx,
+    [
+      "repo",
+      "view",
+      repo,
+      "--json",
+      "nameWithOwner,defaultBranchRef,visibility,hasWikiEnabled,isEmpty,isInOrganization"
+    ],
+    {
+      allowFailure: true
+    }
+  );
+  if (result.code !== 0) {
+    if (/could not resolve|not found|HTTP 404/i.test(result.stderr)) return null;
+    await gh(ctx, ["repo", "view", repo, "--json", "nameWithOwner"]);
+    return null;
+  }
+  const data = JSON.parse(result.stdout);
+  return {
+    nameWithOwner: data.nameWithOwner,
+    defaultBranch: data.defaultBranchRef?.name || null,
+    visibility: (data.visibility ?? "").toLowerCase(),
+    hasWikiEnabled: Boolean(data.hasWikiEnabled),
+    isEmpty: Boolean(data.isEmpty),
+    isInOrganization: Boolean(data.isInOrganization)
+  };
+}
+function resolveRepo(explicit, root, originRepo) {
+  const manifestRepo = readManifest(root).manifest?.repo ?? null;
+  if (explicit !== null && manifestRepo !== null && explicit.toLowerCase() !== manifestRepo.toLowerCase()) {
+    throw new CutwaterError(
+      "FORBIDDEN",
+      `--repo ${explicit} does not match the manifest's repository ${manifestRepo}; cutwater only acts on the repository named in the manifest`
+    );
+  }
+  return explicit ?? manifestRepo ?? originRepo;
+}
+var SCOPE_NEEDS = {
+  repo: "issues, pull requests, labels, rulesets and private repositories",
+  workflow: "pushing files under .github/workflows",
+  project: "the optional Projects board"
+};
+function projectAccessFromScopes(scopes) {
+  if (scopes === null) return "unknown";
+  if (scopes.includes("project")) return "write";
+  if (scopes.includes("read:project")) return "read";
+  return "none";
+}
+var PROJECT_SCOPE_FIX = "Run `gh auth refresh -s project` yourself: it opens a browser or device flow, and cutwater never widens a token.";
+async function preflight(ctx, explicitRepo, options = {}) {
+  const problems = [];
+  const gitState = await gitInfo(ctx);
+  if (!gitState.insideWorkTree) {
+    problems.push({
+      code: "NOT_A_REPO",
+      message: "This folder is not a git repository.",
+      remediation: "Ask the user before running `git init` (confirmation gate), then run preflight again."
+    });
+  }
+  const auth = await authInfo(ctx);
+  if (!auth.installed) {
+    problems.push({
+      code: "NO_GH",
+      message: "GitHub CLI (gh) is not installed.",
+      remediation: "Install it from https://cli.github.com and run `gh auth login`."
+    });
+  } else if (!auth.authenticated) {
+    problems.push({
+      code: "AUTH",
+      message: "gh is not authenticated.",
+      remediation: "Run `gh auth login`, then run preflight again."
+    });
+  }
+  let login = null;
+  let repo = null;
+  let info = null;
+  if (auth.authenticated) {
+    login = await viewerLogin(ctx);
+    repo = resolveRepo(explicitRepo, gitState.root ?? ctx.cwd, gitState.originRepo);
+    if (repo !== null) {
+      ctx.repo = repo;
+      info = await repoView(ctx, repo);
+      if (info === null) {
+        problems.push({
+          code: "NO_GITHUB_REPO",
+          message: `GitHub repository ${repo} was not found.`,
+          remediation: "Run the interview; setup offers `gh repo create` behind a confirmation gate."
+        });
+      }
+    } else {
+      problems.push({
+        code: "NO_GITHUB_REPO",
+        message: "No GitHub remote is configured.",
+        remediation: "Run the interview; setup offers `gh repo create` behind a confirmation gate."
+      });
+    }
+  }
+  const missingScopes = auth.scopes === null ? [] : Object.keys(SCOPE_NEEDS).filter(
+    (scope) => scope !== "project" && !auth.scopes?.includes(scope)
+  );
+  let projectAccess = null;
+  if (options.needsProject !== void 0 && auth.authenticated) {
+    projectAccess = await checkProjects(ctx, auth, repo, info, options.needsProject, problems);
+    if (projectAccess === "none" || projectAccess === "read" && options.needsProject === "write")
+      missingScopes.push("project");
+  }
+  const blocking = problems.some(
+    (problem) => ["AUTH", "NO_GH", "SCOPE_PROJECT"].includes(problem.code)
+  );
+  return {
+    ok: !blocking,
+    git: gitState,
+    gh: auth,
+    login,
+    repo,
+    repoInfo: info,
+    missingScopes,
+    projectAccess,
+    problems
+  };
+}
+async function checkProjects(ctx, auth, repo, info, need, problems) {
+  const access = projectAccessFromScopes(auth.scopes);
+  if (access === "none" || access === "read" && need === "write") {
+    problems.push({
+      code: "SCOPE_PROJECT",
+      message: access === "read" ? "The token has only read:project: Project reads work, writes will be refused." : "The token lacks the project scope that Projects need.",
+      remediation: PROJECT_SCOPE_FIX
+    });
+  }
+  const owner = repo?.split("/")[0];
+  if (access === "unknown" && owner !== void 0) {
+    const probe = await gh(ctx, ["project", "list", "--owner", owner, "--limit", "1"], {
+      allowFailure: true
+    });
+    problems.push({
+      code: "PROJECT_SCOPE_UNKNOWN",
+      message: probe.code === 0 ? "❔ Projects scope unknown (fine-grained token?); reading the owner's Projects works." : `❔ Projects scope unknown (fine-grained token?), and reading the owner's Projects failed: ${probe.stderr.trim().split("\n")[0]}`,
+      remediation: "If a Project write later fails with a permission error, use a classic token: " + PROJECT_SCOPE_FIX
+    });
+  }
+  if (info?.isInOrganization) {
+    problems.push({
+      code: "PROJECT_ORG",
+      message: "The repository is organisation-owned.",
+      remediation: "Organisation policy may disallow Projects, or you may lack the organisation permission to create one; ask an owner if a Project write is refused."
+    });
+  }
+  return access;
+}
+async function linkedProjects(ctx, repo) {
+  const result = await gh(ctx, ["repo", "view", repo, "--json", "projectsV2"], {
+    allowFailure: true
+  });
+  if (result.code !== 0) return null;
+  const owner = repo.split("/")[0]?.toLowerCase();
+  const data = JSON.parse(result.stdout);
+  return (data.projectsV2?.Nodes ?? []).filter(
+    (node) => typeof node.number === "number" && typeof node.title === "string" && node.closed !== true && (typeof node.owner?.login !== "string" || node.owner.login.toLowerCase() === owner)
+  ).map((node) => ({ number: node.number, title: node.title }));
+}
+
+// src/lib/coderabbit.ts
+var CODERABBIT_REFERENCE = "references/coderabbit.md";
+function coderabbitNextSteps(answers) {
+  if (answers.coderabbit === void 0 || answers.coderabbit === "off") return [];
+  return [
+    "CodeRabbit next steps (user actions; details in " + CODERABBIT_REFERENCE + "):",
+    "1. Install the CodeRabbit GitHub App on the repository.",
+    "2. If a bot opens the PRs, assign it a review seat in CodeRabbit Team Management (may be billed).",
+    "3. Commit the CodeRabbit config with the setup.",
+    "4. Keep CodeRabbit out of the ruleset's required checks.",
+    "5. Optional: install the CodeRabbit CLI and run `cr auth login` yourself."
+  ];
+}
+
 // src/lib/apply.ts
 function validatePlan(value) {
   if (value === null || typeof value !== "object")
@@ -1821,14 +2122,30 @@ function validatePlan(value) {
   }
   return plan;
 }
+function summarize(results) {
+  const ids = (...wanted) => results.filter((item) => wanted.includes(item.result)).map((item) => item.id);
+  return {
+    applied: ids("created", "updated"),
+    alreadyCurrent: ids("skipped", "already-current"),
+    conflicts: ids("conflict"),
+    unapproved: ids("declined"),
+    failed: ids("failed")
+  };
+}
 function needsApproval(entry) {
   return entry.gated && entry.action !== "skip";
 }
 async function applyPlan(ctx, plan, opts) {
+  const result = await applyEntries(ctx, plan, opts);
+  result.summary = summarize(result.results);
+  return result;
+}
+async function applyEntries(ctx, plan, opts) {
   const answers = plan.answers;
   const result = {
     status: "applied",
     results: [],
+    summary: summarize([]),
     manifest: "not-written",
     pendingConfirmation: [],
     plannedCommands: [],
@@ -1851,6 +2168,11 @@ async function applyPlan(ctx, plan, opts) {
     if (entry.kind === "repo-create") {
       if (!approve(entry)) {
         result.results.push({ id: entry.id, result: "declined" });
+        continue;
+      }
+      if ((await gitInfo(ctx)).originRepo === repo && await repoView(ctx, repo) !== null) {
+        repoAvailable = true;
+        result.results.push({ id: entry.id, result: "already-current" });
         continue;
       }
       await gh(ctx, entry.command.slice(1));
@@ -1896,7 +2218,7 @@ async function applyPlan(ctx, plan, opts) {
   for (const entry of plan.entries) {
     if (entry.kind !== "file") continue;
     const outcome2 = result.results.find((item) => item.id === entry.id)?.result;
-    if (outcome2 === "failed" || outcome2 === "declined") continue;
+    if (outcome2 === "failed" || outcome2 === "declined" || outcome2 === "conflict") continue;
     if (entry.action === "skip" && entry.reason !== "identical") continue;
     if (ctx.dryRun) {
       recorded[entry.path] = { template: entry.template, sha256: entry.newSha256 };
@@ -1917,6 +2239,10 @@ async function applyPlan(ctx, plan, opts) {
   }
   if (result.failures.length > 0) {
     result.status = "failed";
+    return result;
+  }
+  if (result.results.some((item) => item.result === "conflict")) {
+    result.status = "partial";
     return result;
   }
   const previous = readManifest(opts.root).manifest;
@@ -1943,15 +2269,25 @@ function applyFile(ctx, entry, root, approved, result) {
   if (entry.action === "skip") return { id: entry.id, result: "skipped", detail: entry.reason };
   if (!approved) return { id: entry.id, result: "declined" };
   const abs = join5(root, entry.path);
-  const current = readText(abs);
-  const currentSha = current === null ? null : sha256(current);
-  if (currentSha !== entry.expectedSha256) {
-    const detail = "changed on disk since the plan was made; run plan again";
+  const conflict = (observed) => ({
+    id: entry.id,
+    result: "conflict",
+    detail: "changed on disk since the plan was made and was not written; run plan again",
+    expected: entry.expectedSha256,
+    observed
+  });
+  try {
+    const current = identityOf(abs);
+    if (current === entry.newSha256) return { id: entry.id, result: "already-current" };
+    if (current !== entry.expectedSha256) return conflict(current);
+    if (ctx.dryRun) return { id: entry.id, result: "planned" };
+    const written = writeIfUnchanged(abs, entry.content, entry.expectedSha256);
+    if (written !== true) return conflict(written.observed);
+  } catch (error) {
+    const detail = error.message;
     result.failures.push(`${entry.path}: ${detail}`);
     return { id: entry.id, result: "failed", detail };
   }
-  if (ctx.dryRun) return { id: entry.id, result: "planned" };
-  writeTextAtomic(abs, entry.content);
   result.changes++;
   return { id: entry.id, result: entry.action === "create" ? "created" : "updated" };
 }
@@ -3335,13 +3671,13 @@ async function wikiCheck(ctx, repo, enabled) {
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import {
   closeSync as closeSync2,
-  linkSync,
+  linkSync as linkSync2,
   mkdirSync as mkdirSync2,
   openSync as openSync2,
   readdirSync as readdirSync2,
   readFileSync as readFileSync2,
   renameSync as renameSync2,
-  rmSync,
+  rmSync as rmSync2,
   writeSync as writeSync2
 } from "node:fs";
 import { hostname } from "node:os";
@@ -3493,13 +3829,13 @@ async function withLock(path, what, work) {
     const taken = readText(stale) ?? "";
     if (taken !== held) {
       try {
-        linkSync(stale, path);
+        linkSync2(stale, path);
       } finally {
-        rmSync(stale, { force: true });
+        rmSync2(stale, { force: true });
       }
       throw busy("another run");
     }
-    rmSync(stale, { force: true });
+    rmSync2(stale, { force: true });
     try {
       take();
     } catch {
@@ -3509,7 +3845,7 @@ async function withLock(path, what, work) {
   try {
     return await work();
   } finally {
-    if (readText(path) === mine) rmSync(path, { force: true });
+    if (readText(path) === mine) rmSync2(path, { force: true });
   }
 }
 var lockIntent = (dir, record, work) => withLock(`${fileFor(dir, record.repo, record.intentId)}.lock`, `Intent ${record.intentId}`, work);
@@ -4095,269 +4431,6 @@ function computePlan(input) {
   };
 }
 
-// src/lib/preflight.ts
-function parseGithubRemote(url) {
-  const match = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::\d+)?\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(
-    url.trim()
-  );
-  return match ? `${match[1]}/${match[2]}` : null;
-}
-async function gitInfo(ctx) {
-  const inside = await git(ctx, ["rev-parse", "--is-inside-work-tree"], { allowFailure: true });
-  if (inside.code !== 0 || inside.stdout.trim() !== "true") {
-    return {
-      insideWorkTree: false,
-      root: null,
-      hasCommits: false,
-      branch: null,
-      originUrl: null,
-      originRepo: null
-    };
-  }
-  const root = (await git(ctx, ["rev-parse", "--show-toplevel"])).stdout.trim();
-  const head = await git(ctx, ["rev-parse", "--verify", "--quiet", "HEAD"], { allowFailure: true });
-  const branch = await git(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
-    allowFailure: true
-  });
-  const origin = await git(ctx, ["remote", "get-url", "origin"], { allowFailure: true });
-  const originUrl = origin.code === 0 ? origin.stdout.trim() : null;
-  return {
-    insideWorkTree: true,
-    root,
-    hasCommits: head.code === 0,
-    branch: branch.code === 0 ? branch.stdout.trim() : null,
-    originUrl,
-    originRepo: originUrl ? parseGithubRemote(originUrl) : null
-  };
-}
-function activeBlock(statusText) {
-  const blocks = statusText.split(/\n(?=\s*[✓X!] .*account )/);
-  return blocks.find((block) => /Active account:\s*true/.test(block)) ?? statusText;
-}
-function parseScopes(statusText) {
-  const match = /Token scopes:\s*(.*)/.exec(activeBlock(statusText));
-  if (!match) return null;
-  const raw = (match[1] ?? "").trim();
-  if (raw === "" || raw.toLowerCase() === "none") return [];
-  return raw.split(",").map((scope) => scope.trim().replace(/^['"]|['"]$/g, "")).filter((scope) => scope !== "");
-}
-async function authInfo(ctx) {
-  let versionOutput;
-  try {
-    versionOutput = (await gh(ctx, ["--version"], { allowFailure: true })).stdout;
-  } catch (error) {
-    if (error instanceof CutwaterError)
-      return { installed: false, authenticated: false, version: null, scopes: null };
-    throw error;
-  }
-  const version = /gh version (\S+)/.exec(versionOutput)?.[1] ?? null;
-  const status2 = await gh(ctx, ["auth", "status"], { allowFailure: true });
-  const text = `${status2.stdout}
-${status2.stderr}`;
-  return { installed: true, authenticated: status2.code === 0, version, scopes: parseScopes(text) };
-}
-function parseActiveAccount(statusText, host = "github.com") {
-  let current = null;
-  for (const line of statusText.split("\n")) {
-    const account = /Logged in to (\S+) account (\S+)/.exec(line);
-    if (account)
-      current = account[1]?.toLowerCase() === host.toLowerCase() ? account[2] ?? null : null;
-    else if (/Active account:\s*true/.test(line) && current !== null) return current;
-  }
-  return null;
-}
-function isBotLogin(login) {
-  return /^[A-Za-z0-9-]+\[bot\]$/.test(login);
-}
-async function viewerLogin(ctx) {
-  const result = await gh(ctx, ["api", "user"], { allowFailure: true });
-  let login;
-  if (result.code === 0) {
-    login = JSON.parse(result.stdout).login;
-  } else if (/not accessible by integration/i.test(result.stderr)) {
-    const status2 = await gh(ctx, ["auth", "status"], { allowFailure: true });
-    login = parseActiveAccount(
-      `${status2.stdout}
-${status2.stderr}`,
-      process.env.GH_HOST || "github.com"
-    );
-    if (typeof login !== "string" || !isBotLogin(login))
-      throw new CutwaterError(
-        "AUTH",
-        "gh api user is closed to this token and gh auth status names no bot account"
-      );
-  } else {
-    login = JSON.parse((await gh(ctx, ["api", "user"])).stdout).login;
-  }
-  if (typeof login !== "string" || login === "")
-    throw new CutwaterError("AUTH", "gh api user returned no login");
-  ctx.viewer = login;
-  return login;
-}
-async function repoView(ctx, repo) {
-  const result = await gh(
-    ctx,
-    [
-      "repo",
-      "view",
-      repo,
-      "--json",
-      "nameWithOwner,defaultBranchRef,visibility,hasWikiEnabled,isEmpty,isInOrganization"
-    ],
-    {
-      allowFailure: true
-    }
-  );
-  if (result.code !== 0) {
-    if (/could not resolve|not found|HTTP 404/i.test(result.stderr)) return null;
-    await gh(ctx, ["repo", "view", repo, "--json", "nameWithOwner"]);
-    return null;
-  }
-  const data = JSON.parse(result.stdout);
-  return {
-    nameWithOwner: data.nameWithOwner,
-    defaultBranch: data.defaultBranchRef?.name || null,
-    visibility: (data.visibility ?? "").toLowerCase(),
-    hasWikiEnabled: Boolean(data.hasWikiEnabled),
-    isEmpty: Boolean(data.isEmpty),
-    isInOrganization: Boolean(data.isInOrganization)
-  };
-}
-function resolveRepo(explicit, root, originRepo) {
-  const manifestRepo = readManifest(root).manifest?.repo ?? null;
-  if (explicit !== null && manifestRepo !== null && explicit.toLowerCase() !== manifestRepo.toLowerCase()) {
-    throw new CutwaterError(
-      "FORBIDDEN",
-      `--repo ${explicit} does not match the manifest's repository ${manifestRepo}; cutwater only acts on the repository named in the manifest`
-    );
-  }
-  return explicit ?? manifestRepo ?? originRepo;
-}
-var SCOPE_NEEDS = {
-  repo: "issues, pull requests, labels, rulesets and private repositories",
-  workflow: "pushing files under .github/workflows",
-  project: "the optional Projects board"
-};
-function projectAccessFromScopes(scopes) {
-  if (scopes === null) return "unknown";
-  if (scopes.includes("project")) return "write";
-  if (scopes.includes("read:project")) return "read";
-  return "none";
-}
-var PROJECT_SCOPE_FIX = "Run `gh auth refresh -s project` yourself: it opens a browser or device flow, and cutwater never widens a token.";
-async function preflight(ctx, explicitRepo, options = {}) {
-  const problems = [];
-  const gitState = await gitInfo(ctx);
-  if (!gitState.insideWorkTree) {
-    problems.push({
-      code: "NOT_A_REPO",
-      message: "This folder is not a git repository.",
-      remediation: "Ask the user before running `git init` (confirmation gate), then run preflight again."
-    });
-  }
-  const auth = await authInfo(ctx);
-  if (!auth.installed) {
-    problems.push({
-      code: "NO_GH",
-      message: "GitHub CLI (gh) is not installed.",
-      remediation: "Install it from https://cli.github.com and run `gh auth login`."
-    });
-  } else if (!auth.authenticated) {
-    problems.push({
-      code: "AUTH",
-      message: "gh is not authenticated.",
-      remediation: "Run `gh auth login`, then run preflight again."
-    });
-  }
-  let login = null;
-  let repo = null;
-  let info = null;
-  if (auth.authenticated) {
-    login = await viewerLogin(ctx);
-    repo = resolveRepo(explicitRepo, gitState.root ?? ctx.cwd, gitState.originRepo);
-    if (repo !== null) {
-      ctx.repo = repo;
-      info = await repoView(ctx, repo);
-      if (info === null) {
-        problems.push({
-          code: "NO_GITHUB_REPO",
-          message: `GitHub repository ${repo} was not found.`,
-          remediation: "Run the interview; setup offers `gh repo create` behind a confirmation gate."
-        });
-      }
-    } else {
-      problems.push({
-        code: "NO_GITHUB_REPO",
-        message: "No GitHub remote is configured.",
-        remediation: "Run the interview; setup offers `gh repo create` behind a confirmation gate."
-      });
-    }
-  }
-  const missingScopes = auth.scopes === null ? [] : Object.keys(SCOPE_NEEDS).filter(
-    (scope) => scope !== "project" && !auth.scopes?.includes(scope)
-  );
-  let projectAccess = null;
-  if (options.needsProject !== void 0 && auth.authenticated) {
-    projectAccess = await checkProjects(ctx, auth, repo, info, options.needsProject, problems);
-    if (projectAccess === "none" || projectAccess === "read" && options.needsProject === "write")
-      missingScopes.push("project");
-  }
-  const blocking = problems.some(
-    (problem) => ["AUTH", "NO_GH", "SCOPE_PROJECT"].includes(problem.code)
-  );
-  return {
-    ok: !blocking,
-    git: gitState,
-    gh: auth,
-    login,
-    repo,
-    repoInfo: info,
-    missingScopes,
-    projectAccess,
-    problems
-  };
-}
-async function checkProjects(ctx, auth, repo, info, need, problems) {
-  const access = projectAccessFromScopes(auth.scopes);
-  if (access === "none" || access === "read" && need === "write") {
-    problems.push({
-      code: "SCOPE_PROJECT",
-      message: access === "read" ? "The token has only read:project: Project reads work, writes will be refused." : "The token lacks the project scope that Projects need.",
-      remediation: PROJECT_SCOPE_FIX
-    });
-  }
-  const owner = repo?.split("/")[0];
-  if (access === "unknown" && owner !== void 0) {
-    const probe = await gh(ctx, ["project", "list", "--owner", owner, "--limit", "1"], {
-      allowFailure: true
-    });
-    problems.push({
-      code: "PROJECT_SCOPE_UNKNOWN",
-      message: probe.code === 0 ? "❔ Projects scope unknown (fine-grained token?); reading the owner's Projects works." : `❔ Projects scope unknown (fine-grained token?), and reading the owner's Projects failed: ${probe.stderr.trim().split("\n")[0]}`,
-      remediation: "If a Project write later fails with a permission error, use a classic token: " + PROJECT_SCOPE_FIX
-    });
-  }
-  if (info?.isInOrganization) {
-    problems.push({
-      code: "PROJECT_ORG",
-      message: "The repository is organisation-owned.",
-      remediation: "Organisation policy may disallow Projects, or you may lack the organisation permission to create one; ask an owner if a Project write is refused."
-    });
-  }
-  return access;
-}
-async function linkedProjects(ctx, repo) {
-  const result = await gh(ctx, ["repo", "view", repo, "--json", "projectsV2"], {
-    allowFailure: true
-  });
-  if (result.code !== 0) return null;
-  const owner = repo.split("/")[0]?.toLowerCase();
-  const data = JSON.parse(result.stdout);
-  return (data.projectsV2?.Nodes ?? []).filter(
-    (node) => typeof node.number === "number" && typeof node.title === "string" && node.closed !== true && (typeof node.owner?.login !== "string" || node.owner.login.toLowerCase() === owner)
-  ).map((node) => ({ number: node.number, title: node.title }));
-}
-
 // src/cli.ts
 var BOOLEANS = /* @__PURE__ */ new Set([
   "include-untrusted",
@@ -4481,17 +4554,22 @@ function humanPlan(plan) {
   for (const note of plan.notes) lines.push("", `ℹ️  ${note}`);
   return lines.join("\n");
 }
+var shortHash = (hash) => hash ? hash.slice(0, 12) : "no file";
 function humanApply(result) {
   if (result.status === "needs-confirmation") {
     return `🔒 Needs confirmation for: ${result.pendingConfirmation.join(", ")}
 Show the user each diff, then re-run with --yes <ids> (or --yes none to decline all).`;
   }
   const lines = [
-    `${result.status === "failed" ? "❌" : "✅"} ${result.status}: ${result.changes} change(s); manifest ${result.manifest}`
+    `${{ failed: "❌", partial: "⚠️ " }[result.status] ?? "✅"} ${result.status}: ${result.changes} change(s); manifest ${result.manifest}`
   ];
   for (const item of result.results) {
-    if (item.result !== "skipped")
-      lines.push(`  ${item.result.padEnd(8)} ${item.id}${item.detail ? ` — ${item.detail}` : ""}`);
+    if (item.result === "skipped") continue;
+    lines.push(`  ${item.result.padEnd(8)} ${item.id}${item.detail ? ` — ${item.detail}` : ""}`);
+    if (item.result === "conflict")
+      lines.push(
+        `           expected ${shortHash(item.expected)}, found ${shortHash(item.observed)}`
+      );
   }
   for (const command of result.plannedCommands) lines.push(`  would run: ${command.join(" ")}`);
   for (const failure of result.failures) lines.push(`  ❌ ${failure}`);
@@ -4652,8 +4730,8 @@ async function cmdApply(env) {
   });
   print(env.out, result, () => humanApply(result));
   if (result.status === "needs-confirmation") return EXIT.NEEDS_CONFIRMATION;
-  if (result.status === "failed")
-    return result.failures.some((f) => f.includes("changed on disk")) ? EXIT.CONFLICT : EXIT.REMOTE;
+  if (result.status === "partial") return EXIT.CONFLICT;
+  if (result.status === "failed") return EXIT.REMOTE;
   return EXIT.OK;
 }
 async function cmdLabels(env, sub) {

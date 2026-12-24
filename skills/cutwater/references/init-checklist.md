@@ -91,7 +91,7 @@ The code of conduct is Contributor Covenant 3.0, with the reporting contact fill
 1. **Repository.** If none exists, the plan has a gated `repo-create` entry: `gh repo create <owner/name> --private --source=. --remote=origin`. It does not use `--push`, because the first commit does not exist yet.
 2. **Default branch name.** In a repository with no commits, make sure the unborn branch has the chosen name: `git symbolic-ref HEAD refs/heads/<defaultBranch>`.
 3. **Plan and confirm.** Run `cw plan --answers <file> --out <plan>`. Show the summary and the diff of every gated entry, and ask about each one. Collect the approved ids, for example `file:README.md,repo-create`.
-4. **Apply.** Run `cw apply --plan <plan> --yes <ids>` (or `--yes none`). On exit 4 a file changed after planning: run `plan` again and show the new diff. On exit 5, report exactly what was and was not applied; the manifest is not written after a failure.
+4. **Apply.** Run `cw apply --plan <plan> --yes <ids>` (or `--yes none`). On exit 4 the result is `partial`: files that changed after planning (`summary.conflicts`) were not written, and the other approved ones were. Tell the user which, run `plan` again and show the new diff; an earlier yes does not cover it. The manifest is written once a plan completes. On exit 5, report exactly what was and was not applied; the manifest is not written after a failure.
 5. **Commit.**
    - `commitMode: "direct"` (empty repository only, gated): commit on the default branch and run `git push -u origin <defaultBranch>`.
    - `commitMode: "pr"`: `git switch -c <login>/chore/0-repo-setup`, commit, push, and open a PR titled `chore(repo): :tada: set up repository with cutwater`. Its body says that the bootstrap PR has no issue.

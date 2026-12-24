@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { defaultAnswers, type Answers } from "../src/lib/answers.ts";
@@ -10,6 +10,7 @@ import { applyPlan } from "../src/lib/apply.ts";
 import { audit } from "../src/lib/audit.ts";
 import { detect } from "../src/lib/detect.ts";
 import { isMutating } from "../src/lib/exec.ts";
+import { sha256 } from "../src/lib/fsutil.ts";
 import { listLabels } from "../src/lib/labels.ts";
 import { readManifest } from "../src/lib/manifest.ts";
 import { computePlan } from "../src/lib/plan.ts";
@@ -175,7 +176,7 @@ test("compare-and-set refuses a file edited after planning", async () => {
     approved: new Set(),
     now: NOW,
   });
-  assert.equal(applied.status, "failed");
+  assert.equal(applied.status, "partial");
   assert.equal(applied.manifest, "not-written");
   assert.equal(readFileSync(join(box.root, "SECURITY.md"), "utf8"), "concurrent edit\n");
 });
@@ -568,4 +569,63 @@ test("token scopes come from the active account only", () => {
     "project",
     "repo",
   ]);
+});
+
+test("a partial apply isolates conflicts, keeps approvals, and the same plan can be resumed", async () => {
+  const box = sandbox({ files: { "README.md": "# Mine\n" } });
+  const answers = await answersFor(box);
+  const planned = await plan(box, answers);
+  const run = (approved: string[] = []) =>
+    applyPlan(box.ctx, planned, { root: box.root, approved: new Set(approved), now: NOW });
+  writeFiles(box.root, { "SECURITY.md": "edit\n", "CONTRIBUTING.md": "edit\n" });
+  const first = await run();
+  assert.equal(first.status, "partial");
+  assert.deepEqual(first.summary.conflicts.sort(), ["file:CONTRIBUTING.md", "file:SECURITY.md"]);
+  assert.deepEqual(first.summary.unapproved, ["file:README.md"]);
+  assert.ok(first.summary.applied.length > 3);
+  const conflict = first.results.find((r) => r.id === "file:SECURITY.md");
+  assert.equal(conflict?.expected, null);
+  assert.equal(conflict?.observed, sha256("edit\n"));
+  assert.equal(readFileSync(join(box.root, "SECURITY.md"), "utf8"), "edit\n");
+  assert.equal(readFileSync(join(box.root, "README.md"), "utf8"), "# Mine\n");
+
+  // Nothing is written twice; a file applied earlier and edited since is a conflict.
+  const second = await run();
+  assert.deepEqual(
+    second.summary.applied.filter((id) => id.startsWith("file:")),
+    [],
+  );
+  writeFiles(box.root, { LICENSE: "edited after the first run\n" });
+  assert.ok((await run()).summary.conflicts.includes("file:LICENSE"));
+  assert.equal(readFileSync(join(box.root, "LICENSE"), "utf8"), "edited after the first run\n");
+
+  // Once the conflicts are out of the way, the same plan completes and records itself.
+  for (const path of ["SECURITY.md", "CONTRIBUTING.md", "LICENSE"]) rmSync(join(box.root, path));
+  const last = await run();
+  assert.equal(last.status, "applied", JSON.stringify(last.failures));
+  assert.equal(last.manifest, "written");
+});
+
+test("a file that cannot be written fails alone; a retry finishes the plan", async () => {
+  const box = sandbox();
+  const planned = await plan(box, await answersFor(box));
+  // A file where a directory is needed makes every write below it fail.
+  writeFiles(box.root, { ".github/ISSUE_TEMPLATE": "in the way\n" });
+  const run = () => applyPlan(box.ctx, planned, { root: box.root, approved: new Set(), now: NOW });
+  const first = await run();
+  assert.equal(first.status, "failed");
+  assert.ok(first.summary.failed.every((id) => id.includes("ISSUE_TEMPLATE")));
+  assert.ok(first.summary.applied.includes("file:SECURITY.md"));
+  rmSync(join(box.root, ".github/ISSUE_TEMPLATE"));
+  assert.equal((await run()).status, "applied");
+});
+
+test("a retry finds the repository its first run created", async () => {
+  const box = sandbox({ remote: null });
+  const answers = await answersFor(box, { repo: "octocat/fresh", createRepo: true });
+  const planned = await plan(box, answers);
+  const run = () =>
+    applyPlan(box.ctx, planned, { root: box.root, approved: new Set(["repo-create"]), now: NOW });
+  assert.ok((await run()).summary.applied.includes("repo-create"));
+  assert.ok((await run()).summary.alreadyCurrent.includes("repo-create"));
 });
