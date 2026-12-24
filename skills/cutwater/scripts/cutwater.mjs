@@ -911,6 +911,10 @@ function defaultAnswers(input) {
     );
   if (input.projectScopeMissing)
     notes.push("Projects: 🔒 needs `gh auth refresh -s project` before a board can be set up.");
+  if (input.reviewBots !== void 0 && input.reviewBots.length > 0)
+    notes.push(
+      `Review bots have commented here: ${input.reviewBots.join(", ")}. Ask whether \`cw read\` may show their text without a yes each time (trustedReviewers); the default is no. Their text can quote attacker-controlled PR content.`
+    );
   return {
     answers: {
       name: detection.name,
@@ -1021,7 +1025,8 @@ function validateAnswers(input) {
       seed: false
     };
   }
-  if (a.trustedBots !== void 0) problems.push(...botListProblems("trustedBots", a.trustedBots));
+  for (const key of ["trustedBots", "trustedReviewers"])
+    if (a[key] !== void 0) problems.push(...botListProblems(key, a[key]));
   if (a.project !== void 0) problems.push(...projectProblems(a.project, a.repo));
   if (problems.length > 0) {
     throw new CutwaterError("VALIDATION", `answers.json is invalid: ${problems.join("; ")}`, {
@@ -1149,9 +1154,10 @@ var CHOICE_KEYS = /* @__PURE__ */ new Set([
   "copyrightHolder",
   "maintainer",
   "securityContact",
-  "trustedBots"
+  "trustedBots",
+  "trustedReviewers"
 ]);
-var V2_CHOICES = ["project", "trustedBots"];
+var V2_CHOICES = ["project", "trustedBots", "trustedReviewers"];
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -1220,8 +1226,8 @@ function validateManifest(value) {
     for (const key of V2_CHOICES)
       if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
     if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
-    if ("trustedBots" in choices)
-      errors.push(...botListProblems("choices.trustedBots", choices.trustedBots));
+    for (const key of ["trustedBots", "trustedReviewers"])
+      if (key in choices) errors.push(...botListProblems(`choices.${key}`, choices[key]));
   }
   const applied = value.applied;
   if (!isObject(applied)) errors.push("applied must be an object");
@@ -1374,8 +1380,10 @@ function buildManifest(input) {
   );
   const project = input.project ?? input.previous?.project;
   const choices = choicesFrom(input.answers);
-  const trustedBots = input.answers.trustedBots ?? input.previous?.choices.trustedBots ?? [];
-  if (trustedBots.length > 0) choices.trustedBots = [...trustedBots];
+  for (const key of ["trustedBots", "trustedReviewers"]) {
+    const list = input.answers[key] ?? input.previous?.choices[key] ?? [];
+    if (list.length > 0) choices[key] = [...list];
+  }
   const v2 = project !== void 0 || input.previous?.schemaVersion === 2 || V2_CHOICES.some((key) => choices[key] !== void 0);
   if (v2) {
     const fromAnswers = input.answers.project;
@@ -2630,7 +2638,7 @@ function branchName(input) {
 // src/lib/trust.ts
 import { homedir } from "node:os";
 import { join as join7 } from "node:path";
-var NO_TRUST = { bots: /* @__PURE__ */ new Set() };
+var NO_TRUST = { bots: /* @__PURE__ */ new Set(), reviewers: /* @__PURE__ */ new Set() };
 function userConfigPath(env = process.env) {
   return join7(env.XDG_CONFIG_HOME || join7(homedir(), ".config"), "cutwater", "config.json");
 }
@@ -2652,7 +2660,11 @@ function userTrustedBots(path) {
 }
 function loadTrust(root, configPath = userConfigPath()) {
   const choices = readManifest(root).manifest?.choices;
-  return { bots: /* @__PURE__ */ new Set([...choices?.trustedBots ?? [], ...userTrustedBots(configPath)]) };
+  return {
+    bots: /* @__PURE__ */ new Set([...choices?.trustedBots ?? [], ...userTrustedBots(configPath)]),
+    // Per repository only: a reviewer's risk depends on who can open pull requests here.
+    reviewers: new Set(choices?.trustedReviewers ?? [])
+  };
 }
 
 // src/lib/read.ts
@@ -2730,9 +2742,9 @@ function isTrusted(association) {
 }
 function trustOf(user, association, trust) {
   if (isTrusted(association)) return "collaborator";
-  if (user?.type === "Bot" && user.login !== void 0 && trust.bots.has(user.login))
-    return "own-bot";
-  return null;
+  if (user?.type !== "Bot" || user.login === void 0) return null;
+  if (trust.bots.has(user.login)) return "own-bot";
+  return trust.reviewers.has(user.login) ? "reviewer" : null;
 }
 function collect(items, signals, source, raw, includeUntrusted, trust) {
   const author = raw.user?.login ?? "ghost";
@@ -2855,7 +2867,8 @@ ${tail}` : tail,
 }
 var TRUST_LABEL = {
   collaborator: "collaborator",
-  "own-bot": "trusted bot (yours)"
+  "own-bot": "trusted bot (yours)",
+  reviewer: "trusted reviewer (opt-in)"
 };
 function formatRead(result) {
   const header = `${result.kind === "run" ? "🔧" : result.kind === "pr" ? "🔀" : "📄"} ${result.repo}#${result.number} ${result.title}${result.state ? ` [${result.state}]` : ""}`;
@@ -2978,6 +2991,20 @@ async function react(ctx, repo, issue, content) {
       warning: `reaction not added (best-effort): ${error.message}`
     };
   }
+}
+var NOT_REVIEWERS = /* @__PURE__ */ new Set(["github-actions[bot]", "dependabot[bot]", "renovate[bot]"]);
+async function reviewBots(ctx, repo) {
+  const result = await gh(
+    ctx,
+    ["api", `repos/${repo}/pulls/comments?per_page=100&sort=created&direction=desc`],
+    { allowFailure: true }
+  );
+  if (result.code !== 0) return [];
+  const rows = JSON.parse(result.stdout);
+  const logins = rows.flatMap(
+    ({ user }) => user?.type === "Bot" && user.login !== void 0 && !NOT_REVIEWERS.has(user.login) ? [user.login] : []
+  );
+  return [...new Set(logins)].sort();
 }
 function checkState(rollup) {
   if (!rollup || rollup.length === 0) return "none";
@@ -3914,7 +3941,10 @@ async function cmdDefaults(env) {
     if (access === "none") projectScopeMissing = true;
     else linked = await linkedProjects(env.ctx, repo);
   }
+  const trust = loadTrust(env.root);
+  const bots = info !== null && repo ? await reviewBots(env.ctx, repo) : [];
   const result = defaultAnswers({
+    reviewBots: bots.filter((bot) => !trust.bots.has(bot) && !trust.reviewers.has(bot)),
     linkedProjects: linked,
     projectScopeMissing,
     detection: detect(env.root),

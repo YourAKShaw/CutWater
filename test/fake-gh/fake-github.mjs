@@ -237,6 +237,8 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
         return json(ruleset);
       }
     }
+    if (method === "GET" && /^pulls\/comments(\?.*)?$/.test(rest))
+      return json(Object.values(repo.threads).flatMap((t) => t.reviewComments ?? []));
     const thread = /^(issues|pulls)\/(\d+)(?:\/(comments|reviews))?(?:\?.*)?$/.exec(rest);
     if (thread && method === "GET") {
       const t = repo.threads?.[thread[2]];

@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { validateAnswers, defaultAnswers } from "../src/lib/answers.ts";
 import { detect } from "../src/lib/detect.ts";
 import { CutwaterError } from "../src/lib/errors.ts";
+import { reviewBots } from "../src/lib/github.ts";
 import { buildManifest, validateManifest, type Manifest } from "../src/lib/manifest.ts";
 import { formatRead, readThread, trustOf } from "../src/lib/read.ts";
 import { loadTrust, userConfigPath } from "../src/lib/trust.ts";
@@ -35,7 +36,7 @@ const noConfig = join(tempDir(), "none.json");
 const bot = (login: string, type = "Bot") => ({ login, type });
 
 test("a bot is trusted only on an exact login and GitHub's Bot account type", () => {
-  const trust = { bots: new Set(["my-app[bot]"]) };
+  const trust = { bots: new Set(["my-app[bot]"]), reviewers: new Set<string>() };
   assert.equal(trustOf(bot("my-app[bot]"), "NONE", trust), "own-bot");
   assert.equal(trustOf(bot("coderabbitai[bot]"), "NONE", trust), null);
   assert.equal(trustOf(bot("my-app", "User"), "NONE", trust), null);
@@ -70,7 +71,7 @@ function thread() {
 
 test("trusted bot text is shown, yet still fenced and scanned; others stay withheld", async () => {
   const { ctx } = thread();
-  const trust = { bots: new Set(["my-app[bot]"]) };
+  const trust = { bots: new Set(["my-app[bot]"]), reviewers: new Set<string>() };
   const result = await readThread(ctx, "octocat/demo", "issue", 7, false, trust);
   assert.equal(result.title, "Trust my bot");
   assert.deepEqual(
@@ -138,4 +139,63 @@ test("answers and manifest accept only bot logins, and only in schema v2", () =>
   // Answers that do not mention the list keep it; an empty list clears it.
   assert.equal(build({}, manifest).changed, false);
   assert.equal(build({ trustedBots: [] }, manifest).manifest.choices.trustedBots, undefined);
+});
+
+test("an opted-in review bot is shown and marked, still scanned; others stay withheld", async () => {
+  const { ctx, root } = thread();
+  const { manifest } = build({ trustedReviewers: ["other[bot]"] });
+  assert.equal(manifest.schemaVersion, 2);
+  assert.deepEqual(validateManifest(manifest), []);
+  writeFiles(root, { ".github/cutwater.json": JSON.stringify(manifest) });
+  const trust = loadTrust(root, noConfig);
+  const result = await readThread(ctx, "octocat/demo", "issue", 7, false, trust);
+  assert.deepEqual(
+    result.items.map((item) => item.trust),
+    [null, "reviewer", null],
+  );
+  assert.match(formatRead(result), /other\[bot\] \(NONE, trusted reviewer \(opt-in\)\)/);
+});
+
+test("injection signals are still reported on reviewer text", async () => {
+  const { ctx } = thread();
+  const trust = { bots: new Set<string>(), reviewers: new Set(["my-app[bot]"]) };
+  const result = await readThread(ctx, "octocat/demo", "issue", 7, false, trust);
+  assert.ok(result.signals.some((signal) => signal.source === "body"));
+});
+
+test("a human reviewer login is rejected with the fix", () => {
+  assert.throws(
+    () => validateAnswers({ ...answers, trustedReviewers: ["octocat"] }),
+    /add people as collaborators/,
+  );
+  assert.ok(
+    validateManifest(build({ trustedReviewers: ["a[bot]"] }).manifest).length === 0 &&
+      validateAnswers({ ...answers, trustedReviewers: [] }),
+  );
+});
+
+test("the interview hears about review bots only when one has commented", async () => {
+  const { ctx, state } = thread();
+  assert.deepEqual(await reviewBots(ctx, "octocat/demo"), []);
+  const entry = state.repos["octocat/demo"]?.threads["7"];
+  assert.ok(entry);
+  entry.reviewComments = [
+    { user: bot("coderabbitai[bot]"), body: "nit" },
+    { user: bot("github-actions[bot]"), body: "ci" },
+    { user: bot("hubot", "User"), body: "lgtm" },
+  ];
+  assert.deepEqual(await reviewBots(ctx, "octocat/demo"), ["coderabbitai[bot]"]);
+  const notes = (reviewBotList: string[]) =>
+    defaultAnswers({
+      detection: detect(tempDir()),
+      login: "octocat",
+      repo: "octocat/demo",
+      remoteExists: true,
+      isEmpty: false,
+      defaultBranch: "main",
+      year: "2026",
+      reviewBots: reviewBotList,
+    }).notes.filter((note) => note.includes("trustedReviewers"));
+  assert.equal(notes([]).length, 0);
+  assert.equal(notes(["coderabbitai[bot]"]).length, 1);
 });

@@ -18,9 +18,11 @@ import { readManifest } from "./manifest.ts";
 export interface TrustList {
   /** The maintainer's own bots: their text is treated like a collaborator's. */
   bots: ReadonlySet<string>;
+  /** Third-party review bots this repository opted in to. */
+  reviewers: ReadonlySet<string>;
 }
 
-export const NO_TRUST: TrustList = { bots: new Set() };
+export const NO_TRUST: TrustList = { bots: new Set(), reviewers: new Set() };
 
 export function userConfigPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "cutwater", "config.json");
@@ -46,5 +48,9 @@ function userTrustedBots(path: string): string[] {
 
 export function loadTrust(root: string, configPath = userConfigPath()): TrustList {
   const choices = readManifest(root).manifest?.choices;
-  return { bots: new Set([...(choices?.trustedBots ?? []), ...userTrustedBots(configPath)]) };
+  return {
+    bots: new Set([...(choices?.trustedBots ?? []), ...userTrustedBots(configPath)]),
+    // Per repository only: a reviewer's risk depends on who can open pull requests here.
+    reviewers: new Set(choices?.trustedReviewers ?? []),
+  };
 }
