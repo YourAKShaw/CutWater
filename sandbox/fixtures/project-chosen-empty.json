@@ -1,0 +1,22 @@
+{
+  "description": "A fresh repository whose user chooses GitHub Projects; no board exists.",
+  "remote": "octocat/demo",
+  "github": {},
+  "files": {
+    "package.json": "{\"name\":\"demo\",\"scripts\":{\"test\":\"node --test\"}}\n",
+    "src/index.js": "export {};\n"
+  },
+  "project": {
+    "state": "none"
+  },
+  "expected": {
+    "classification": "not-set-up",
+    "items": {
+      "A18": "n/a"
+    },
+    "projectPlan": [
+      "project-create gated"
+    ],
+    "driftCount": 0
+  }
+}

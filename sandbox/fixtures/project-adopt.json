@@ -1,0 +1,25 @@
+{
+  "description": "A linked board that the user made by hand: own columns, no Priority field.",
+  "remote": "octocat/demo",
+  "github": {},
+  "files": {
+    "package.json": "{\"name\":\"demo\",\"scripts\":{\"test\":\"node --test\"}}\n",
+    "src/index.js": "export {};\n"
+  },
+  "project": {
+    "state": "unrecorded",
+    "status": [
+      "Todo",
+      "In Progress",
+      "Done",
+      "Icebox"
+    ]
+  },
+  "expected": {
+    "classification": "not-set-up",
+    "items": {
+      "A18": "n/a"
+    },
+    "driftCount": 0
+  }
+}
