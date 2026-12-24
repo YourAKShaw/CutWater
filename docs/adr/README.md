@@ -18,3 +18,4 @@
 | [0014](0014-human-merge-guard.md) | Only a named person can update the default branch, enforced by GitHub |
 | [0015](0015-file-scope-guard.md) | Changed files are compared with a file scope that a person approved |
 | [0016](0016-policy-snapshot.md) | Agent and PR check read one policy from the default branch |
+| [0017](0017-repository-invariants.md) | Rules that span files are written by people, with a source |

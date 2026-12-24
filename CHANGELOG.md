@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `cw invariants` keeps short rules that span several files in `.github/cutwater-invariants.json`, each with its source. It gives an agent only those a task touches, and marks a rule whose source changed instead of applying it ([#74](https://github.com/YourAKShaw/CutWater/issues/74)).
 - `cw scope drift` compares a mid-task request with the issue and its files, and lists the signs that it may be another task. It is a hint: the user still decides ([#73](https://github.com/YourAKShaw/CutWater/issues/73)).
 - `cw policy` lets a repository keep machine-checked rules in `.github/cutwater-policy.json`. The agent and the PR check read the same version from the default branch, a change during a task is reported as `STALE_POLICY`, and the first rule finds new direct npm packages. It is advisory ([#67](https://github.com/YourAKShaw/CutWater/issues/67)).
 - `cw scope` compares the files a task changes, locally and in its pull request, with a file scope that a named person approved on the issue. The agent can propose a wider scope but not approve it. The check is advisory: GitHub does not block a merge because of it. Suggested by [@armalo_ai](https://x.com/armalo_ai) ([#26](https://github.com/YourAKShaw/CutWater/issues/26)).
