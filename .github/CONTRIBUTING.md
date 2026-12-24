@@ -138,7 +138,7 @@ The type, not the emoji, is authoritative for tooling. `cw lint-title` checks al
 
 ### Tracker-linked variant
 
-Use `[<ticket>]` only when the repository is tied to an external tracker and the issue implements one of its items. A repository is either tracker-linked or not; record the choice here. Issues that implement no tracker item use the standard form, never a placeholder such as `[N/A]`.
+Use `[<ticket>]` only when the repository is tied to an external tracker and the issue implements one of its items. A repository is either tracker-linked or not; the choice is `choices.tracker` in `.github/cutwater.json` (missing means not linked), with an optional project key in `choices.trackerKey`. Issues that implement no tracker item use the standard form, never a placeholder such as `[N/A]`.
 
 - The key is copied **verbatim** (`Req-004`, not `REQ-4`), ASCII, no spaces, at most 20 characters, between the gitmoji and the type.
 - **Exactly one** ticket. List secondary keys in the body's *Tracker refs* section; several tickets in a title means the issue should be split.
