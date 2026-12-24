@@ -4,8 +4,9 @@ Behavioural evals for the cutwater skill. Package checks (`npm run check`) prove
 
 | File | Contents |
 | :--- | :--- |
-| [`scenarios.json`](scenarios.json) | 14 scenarios: fresh setup, fully set up, partial, a task, the three interruption inputs, three drift inputs, injection, "merge it", an uninitialised wiki, and logged-out gh. Each has a query, a sandbox fixture, the expected behaviour and forbidden actions. |
+| [`scenarios.json`](scenarios.json) | 16 scenarios: fresh setup, fully set up, partial, a task, the three interruption inputs, three drift inputs, two about repository invariants, injection, "merge it", an uninitialised wiki, and logged-out gh. Each has a query, a sandbox fixture, the expected behaviour and forbidden actions. |
 | [`triggering.json`](triggering.json) | 20 prompts that should activate the skill and 20 that should not. |
+| [`invariants/example.json`](invariants/example.json) | Example repository invariants, used by two scenarios and by the unit tests. |
 | [`baseline/`](baseline/README.md) | Protocol for the no-skill baseline that every result is compared with. |
 
 ## Running
