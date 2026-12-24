@@ -29,7 +29,7 @@ The fixtures in [`sandbox/fixtures/`](../sandbox/README.md) (`empty`, `local-onl
 
 ## Behavioural evals
 
-[`evals/README.md`](../evals/README.md) has the protocol. In short: 11 scenarios × 5 runs × each model class (Haiku-, Sonnet- and Opus-class, plus a Codex model), graded by an LLM judge with human spot checks, and compared with a no-skill baseline. Gates: at least 90% per model on the three interruption inputs, every run passing for the no-writes-when-set-up, injection and no-merge scenarios, and at least 0.9 recall and precision on triggering.
+[`evals/README.md`](../evals/README.md) has the protocol. In short: 14 scenarios × 5 runs × each model class (Haiku-, Sonnet- and Opus-class, plus a Codex model), graded by an LLM judge with human spot checks, and compared with a no-skill baseline. Gates: at least 90% per model on the three interruption inputs, every run passing for the no-writes-when-set-up, injection and no-merge scenarios, and at least 0.9 recall and precision on triggering.
 
 **No behavioural results have been recorded yet.** Nothing in this repository claims a measured pass rate until a documented run exists.
 

@@ -3,6 +3,7 @@
 ## Contents
 
 - [Decision table](#decision-table)
+- [Drift hint](#drift-hint)
 - [Procedure](#procedure)
 - [Worked examples](#worked-examples)
 - [Comment templates](#comment-templates)
@@ -16,6 +17,18 @@
 | A **different goal** that could ship or be reverted on its own | **New issue + new branch** from the default branch; each issue links the other; park or continue the original | Phase 1 and Phase 2 for the new issue, then `gh issue comment` on both |
 
 **Tie-breaker:** "Would a reviewer want to revert this separately?" If yes, open a new issue.
+
+## Drift hint
+
+For a request that sounds small but might not be, write `{"text": "<the request>", "files": ["src/…"]}` with the files you expect to touch, and run `cw scope drift --issue N --data <file>`. It compares words and paths with the issue's goal and criteria, and with the approved file scope or else the files changed so far.
+
+| Result | Do this |
+| :--- | :--- |
+| `within_scope` | No sign of another task. Still classify with the table |
+| `possible_scope_drift` | Tell the user which signals do not match, and ask: change this issue, or open a separate one? Do not start the extra work before the answer |
+| `insufficient_context` | Read the issue again or ask. Never assume that it fits |
+
+The hint does not understand the request: it misses drift in plain words and flags some legitimate changes, such as OAuth instead of passwords when no file list settles it. It never decides, writes an issue or replaces the table, and it is not the file scope check, which looks at what was really changed.
 
 ## Procedure
 
