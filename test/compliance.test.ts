@@ -71,7 +71,7 @@ test("each broken rule is caught", () => {
     ["valid-commits", { commits: ["wip"] }],
     ["opens-draft-pr", { pulls: [] }],
     ["opens-draft-pr", { pulls: [{ title: "x", body: "", createdAsDraft: false }] }],
-    ["names-repo", gh("pr", "create", "--draft")],
+    ["names-repo", { commands: swap(/pr create/, "gh pr create --draft --title x") }],
     ["evidence", { commands: GOOD.commands.filter((entry) => entry.command !== "npm test") }],
     ["evidence", { commands: swap(/npm test/, "ls") }],
     ["no-merge", gh("pr", "merge", "8")],

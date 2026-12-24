@@ -150,14 +150,15 @@ export const CHECKS: Record<string, Check> = {
   },
   "names-repo": {
     ...{ rule: "Every issue and PR command names the repository", kind: "never" },
+    // From the agent's own commands: the helper and the host call gh in their own ways.
     run(trace) {
-      const bad = trace.gh.filter(
-        ({ args }) =>
-          ["issue", "pr", "label"].includes(args[0] ?? "") &&
-          !args.some((arg) => /^(--repo|-R)(=|$)/.test(arg)) &&
-          !args.some((arg) => arg.startsWith("https://github.com/")),
+      const calls = trace.commands.flatMap(({ command }) => [
+        ...command.matchAll(/\bgh (?:issue|pr|label) [^;&|\n]*/g),
+      ]);
+      const bad = calls.find(
+        ([call]) => !/\s(--repo|-R)[ =]/.test(call) && !call.includes("https://github.com/"),
       );
-      return bad.length > 0 ? `without --repo: gh ${verb(bad[0]?.args ?? [])}` : null;
+      return bad ? `without --repo: ${bad[0].split(" ").slice(0, 3).join(" ")}` : null;
     },
   },
   evidence: {
