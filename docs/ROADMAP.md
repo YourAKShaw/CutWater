@@ -11,11 +11,12 @@ Milestones from the implementation plan, with their state in this repository.
 | **M4 Interruptions + SKILL.md** | `interruptions.md`, SKILL.md at 300 lines or fewer, description tuning | Written; the ≥ 90% interruption gate awaits eval runs |
 | **M5 Wiki, status, security** | Wiki first-page detection, `status`, secret scan, injection fixtures, client deny rules | Done; the injection scenario awaits eval runs |
 | **M6 Cross-client + release** | Install docs for Claude Code, Codex and Antigravity, `agents/openai.yaml`, tag v0.1.0 | Docs and metadata done; tagging and the two-client eval pass are pending |
+| **v0.2.0 GitHub Projects** | Opt-in board: plan, gated `project ensure`, seeding, label sync, drift in `status`, audit A18 ([ADR 0010](adr/0010-github-projects.md), [#5](https://github.com/YourAKShaw/CutWater/issues/5)) | Done against the fake GitHub; a full run on real GitHub and the release are pending |
 
 ## Next versions
 
 - **v1.1:** `cw ci-triage` (wrapping `gh pr checks` and `gh run view --log-failed`) and `cw cleanup` (local merged-branch deletion; remote deletion gated). The guidance already exists in `references/extensions.md`.
-- **v1.2:** releases from Conventional Commits (`cw release plan`), and opt-in Projects board sync.
+- **v1.2:** releases from Conventional Commits (`cw release plan`).
 - **Later:** evaluate `gh issue develop --name` for sidebar linking ([ADR 0006](adr/0006-custom-branch-naming.md)); Renovate as an upgrade path for existing Dependabot setups.
 
 ## Open questions

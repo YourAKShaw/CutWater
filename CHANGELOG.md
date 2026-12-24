@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- One reference for the Projects board, with setup, columns, web-UI steps, tokens and troubleshooting. The skill description now names the board ([#20](https://github.com/YourAKShaw/CutWater/issues/20)).
 - `npm run evals:compliance` measures whether an agent keeps the workflow rules under pressure. It scores the commands that were run, without a model as judge, and separates agent failures from harness failures ([#72](https://github.com/YourAKShaw/CutWater/issues/72)).
 - Sandbox fixtures, eval scenarios and triggering prompts for GitHub Projects. `sandbox/reset.mjs --projects` can rebuild them on a throwaway account ([#19](https://github.com/YourAKShaw/CutWater/issues/19)).
 - `cw invariants` keeps short rules that span several files in `.github/cutwater-invariants.json`, each with its source. It gives an agent only those a task touches, and marks a rule whose source changed instead of applying it ([#74](https://github.com/YourAKShaw/CutWater/issues/74)).

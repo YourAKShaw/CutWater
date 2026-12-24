@@ -102,7 +102,10 @@ flowchart LR
     Y --> AP[apply --yes ids]
     U -->|no| AP
     AP --> M[verify, then write manifest]
-    M --> C[commit: direct or setup PR]
+    M --> PR{Projects chosen?}
+    PR -->|yes| E["project ensure (gated), manifest last"]
+    E --> C[commit: direct or setup PR]
+    PR -->|no| C
     C --> RS[ruleset ensure, gated]
     RS --> A2[audit again]
 ```
@@ -115,6 +118,7 @@ flowchart LR
 - The ruleset is looked up by name or by its `~DEFAULT_BRANCH` target, and compared semantically before any POST or PUT.
 - `apply` checks each file on its own, immediately before writing it (compare-and-set). A file that changed after planning is a `conflict`: it is left alone and reported with the expected and the found hash, while every other approved file still applies. The result is `partial` (exit 4), and the manifest is not written until a plan completes.
 - Running the same plan again is safe. Files already in place are `already-current`, and a file edited since the first run is a new conflict, never overwritten. Approval is per file and is checked first, so a partial run never widens it.
+- `project ensure` looks the board up by its recorded id or title, plans only what is missing, and writes the ids to the manifest after a live check. gh creates a second board for a repeated `create`, so a create is never retried without a new lookup.
 
 **Concurrency limits.** Setup files are local; `apply` does not use GitHub's contents API. A create uses an exclusive link, so it can never replace a file that appeared meanwhile. An update re-checks the hash and then renames, which leaves a window of microseconds that no portable file API closes. Hashes ignore line endings, so a change of line endings alone is not a conflict.
 
@@ -123,7 +127,7 @@ The integration tests run setup twice through the real bundle and assert zero AP
 ## Safety layers
 
 1. **Instructions** in `SKILL.md` and `references/security.md`: the hard rules, gates, and GitHub text treated as data.
-2. **Helper enforcement:** the allowlist (no merge, no push, no shell, no raw issue or PR reads), `cw read` (non-collaborator text withheld by default, injection signals, fenced output), cleaned and scanned titles in `cw status` and `cw read merged`, repository pinning, gated `apply` and `ruleset ensure`, compare-and-set, and secret-scanned bodies.
+2. **Helper enforcement:** the allowlist (no merge, no push, no shell, no raw issue or PR reads), `cw read` (non-collaborator text withheld by default, injection signals, fenced output), cleaned and scanned titles in `cw status` and `cw read merged`, repository pinning, Projects pinned to the repository owner with no delete verb, gated `apply` and `ruleset ensure`, compare-and-set, and secret-scanned bodies.
 3. **Optional client rules:** Claude Code deny rules and Codex prefix rules in `assets/client-rules/`.
 4. **Scaffolded hygiene:** read-only workflow permissions, SHA-pinned actions, no `pull_request_target`, and Dependabot for actions.
 
