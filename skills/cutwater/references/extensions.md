@@ -3,7 +3,7 @@
 | Extension | Plan verdict | Support today | Gate |
 | :--- | :--- | :--- | :--- |
 | Status | v1 | `cw status` | Read-only |
-| Draft PRs for work in progress | v1 | `gh pr create --draft` | — |
+| Draft-first PRs | v1 | `gh pr create --draft`, then `gh pr ready` on green CI | — |
 | CI-failure triage | v1.1 | Guidance below; read-only diagnosis | — |
 | Post-merge cleanup | v1.1 | Guidance below | Remote deletion is gated |
 | Milestones and releases | v1.2 | Guidance below | Gated |
@@ -13,7 +13,7 @@ Items marked v1.1 and v1.2 have no helper subcommands yet. Follow the guidance b
 
 ## Status
 
-`cw status` lists the issues assigned to you, your open PRs with their draft flag and check state (passing, failing, pending, none), and your `<login>/*` branches that have no open PR. Present it as three short lists. Suggest a next step for each failing PR and each orphan branch.
+`cw status` lists the issues assigned to you, your open PRs with their draft flag and check state (passing, failing, pending, none), and your `<login>/*` branches that have no open PR. Present it as three short lists. Suggest a next step for each failing PR, each orphan branch, and each draft whose checks pass: it may be waiting for `gh pr ready`.
 
 ## CI-failure triage
 

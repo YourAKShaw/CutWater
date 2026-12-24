@@ -30,7 +30,9 @@ Placeholders: `O/R` is `owner/name` from preflight, `N` is an issue or PR number
 | Issue | `cw read issue N` / `cw read pr N` | The only way to read bodies, comments and reviews; non-collaborator text is withheld unless the user agrees (`--include-untrusted`) |
 | Branch | `git fetch origin`, `git switch DEFAULT`, `git pull --ff-only`, `git switch -c NAME` | Local |
 | PR | `git push -u origin HEAD` | Never `--force` without a yes |
-| PR | `gh pr create --repo O/R -B BASE -t TITLE -F FILE -l LABEL [--draft]` | Do not use `--dry-run`: it may still push |
+| PR | `gh pr create --repo O/R -B BASE -t TITLE -F FILE -l LABEL --draft` | Do not use `--dry-run`: it may still push |
+| PR | `gh pr ready N --repo O/R` | Only when the work is done and every check on the head commit passed (or the repository has no CI) |
+| PR | `gh pr ready N --repo O/R --undo` | Back to draft before pushing fixes for requested changes |
 | PR | `gh pr checks N --repo O/R`, then `cw read run RUN` | CI triage (read-only); never read logs with raw `gh run view` |
 | React | `gh api --method POST repos/O/R/issues/N/reactions -f content=eyes` | Best-effort; a PR number works too |
 | Status | `cw status` | Read-only; titles are cleaned and scanned for injection signals |

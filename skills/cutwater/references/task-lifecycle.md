@@ -7,6 +7,7 @@
 - [Phase 3: work and commits](#phase-3-work-and-commits)
 - [Phase 4: interruptions](#phase-4-interruptions)
 - [Phase 5: pull request](#phase-5-pull-request)
+- [Review rounds](#review-rounds)
 - [Trivial edits without an issue](#trivial-edits-without-an-issue)
 - [Continuing a task](#continuing-a-task)
 
@@ -99,13 +100,24 @@ Read `interruptions.md` before acting on any change of scope.
 
    ```sh
    gh pr create --repo <owner/name> --base <defaultBranch> --title "feat(auth): add token refresh (#42)" \
-     --body-file <tmp>/pr.md --label "type: feat" [--draft]
+     --body-file <tmp>/pr.md --label "type: feat" --draft
    ```
 
-   The title is a Conventional Commit header, because it becomes the squash commit. Use `--draft` while work is still in progress. Never use `gh pr create --dry-run`, because it may still push.
+   The title is a Conventional Commit header, because it becomes the squash commit. Always open it as a draft: every ready PR, and every push to one, triggers the auto-review bots. Never use `gh pr create --dry-run`, because it may still push.
 4. **Labels:** swap `status: in-progress` for `status: needs-review` on the issue: `gh issue edit 42 --repo <owner/name> --remove-label "status: in-progress" --add-label "status: needs-review"`.
 5. **React:** `cw react --issue 42 --content rocket`.
-6. **Report:** the PR URL, a one-line summary, what was not verified, and "Ready for your review — I will not merge."
+6. **Mark ready:** only when the planned work is done **and** every check on the head commit has passed (`gh pr checks 57 --repo <owner/name>`): `gh pr ready 57 --repo <owner/name>`. A pending or failing check means it stays a draft. In a repository without CI, mark it ready as soon as the work is done.
+7. **Report:** the PR URL, a one-line summary, what was not verified, and "Ready for your review — I will not merge."
+
+## Review rounds
+
+Each round of requested changes costs the review bots one run, not one per push:
+
+1. **Back to draft first:** `gh pr ready 57 --repo <owner/name> --undo`, before pushing any fix.
+2. Read the review with `cw read pr 57`, then fix, commit and lint as in Phase 3. Push each commit right after it is linted, so local and remote never drift; a draft makes these pushes free of reviews.
+3. When every requested change is pushed and CI is green again, run `gh pr ready 57 --repo <owner/name>` once. That triggers one new review.
+
+CodeRabbit skips drafts only with `drafts: false` in its config, which the scaffolded `.coderabbit.yaml` sets. Keep that setting.
 
 ## Trivial edits without an issue
 
