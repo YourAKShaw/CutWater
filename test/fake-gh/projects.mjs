@@ -11,6 +11,8 @@ const fail = (stderr, code = 1) => ({ code, stdout: "", stderr: `${stderr}\n` })
 const json = (value) => ok(`${JSON.stringify(value)}\n`);
 
 function flag(args, name) {
+  const attached = args.find((arg) => arg.startsWith(`${name}=`));
+  if (attached !== undefined) return attached.slice(name.length + 1);
   const index = args.indexOf(name);
   return index === -1 ? null : (args[index + 1] ?? null);
 }
