@@ -101,7 +101,7 @@
         "fields": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "priority"],
+          "required": ["status"],
           "properties": {
             "status": {
               "type": "object",
@@ -112,7 +112,7 @@
                 "options": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["todo", "inProgress", "inReview", "blocked", "done"],
+                  "minProperties": 1,
                   "properties": {
                     "todo": { "type": "string", "minLength": 1 },
                     "inProgress": { "type": "string", "minLength": 1 },
@@ -132,7 +132,7 @@
                 "options": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["p0", "p1", "p2", "p3"],
+                  "minProperties": 1,
                   "properties": {
                     "p0": { "type": "string", "minLength": 1 },
                     "p1": { "type": "string", "minLength": 1 },

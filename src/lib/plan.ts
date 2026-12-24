@@ -26,6 +26,7 @@ import { unifiedDiff } from "./diff.ts";
 import { eolFor, normalizeEol, readText, sha256, withEol } from "./fsutil.ts";
 import { desiredLabels, diffLabels, type Label } from "./labels.ts";
 import { buildManifest, type Manifest, type ManifestFile } from "./manifest.ts";
+import type { ProjectPlan } from "./project.ts";
 import { readAsset, renderAsset, type TemplateVars } from "./templates.ts";
 import { VERSION } from "../version.ts";
 
@@ -83,6 +84,8 @@ export interface Plan {
     noChanges: boolean;
   };
   notes: string[];
+  /** Board entries; `cw project ensure` applies them, `cw apply` ignores them. */
+  project?: ProjectPlan;
 }
 
 interface FileSpec {
@@ -245,6 +248,8 @@ export interface PlanInput {
   /** Live labels, or null when the repository does not exist yet. */
   currentLabels: Label[] | null;
   remoteExists: boolean;
+  /** The board plan, read live by the caller; null or missing when Projects are off. */
+  project?: ProjectPlan | null;
 }
 
 export function computePlan(input: PlanInput): Plan {
@@ -368,9 +373,12 @@ export function computePlan(input: PlanInput): Plan {
     notes.push(
       "Wiki chosen: run `wiki-check`; GitHub requires the first wiki page to be created in the web UI.",
     );
-  if (answers.project?.enabled)
+  const project = input.project ?? null;
+  if (project !== null)
     notes.push(
-      `Projects chosen (${answers.project.mode === "adopt" ? `adopt #${answers.project.number}` : `create "${answers.project.title}"`}): run \`cw preflight --needs project\` first; the board is set up after the setup commit.`,
+      project.blocked === null
+        ? "Projects chosen: after `apply` and before the setup commit, run `project ensure --plan <plan> --yes <ids>`."
+        : `Projects chosen, but the board could not be planned (${project.blocked.code}): ${project.blocked.message} ${project.blocked.remediation}`,
     );
 
   const fileEntries = entries.filter((entry): entry is FilePlanEntry => entry.kind === "file");
@@ -400,7 +408,12 @@ export function computePlan(input: PlanInput): Plan {
     gated,
     manifest: manifestAction as "create" | "update" | "skip",
     noChanges:
-      gated.length === 0 && count("create") === 0 && !labelsPending && manifestAction === "skip",
+      gated.length === 0 &&
+      count("create") === 0 &&
+      !labelsPending &&
+      manifestAction === "skip" &&
+      (project === null || project.entries.every((entry) => entry.action === "skip")) &&
+      !project?.blocked,
   };
   return {
     planVersion: 1,
@@ -410,5 +423,6 @@ export function computePlan(input: PlanInput): Plan {
     entries,
     summary,
     notes,
+    ...(project === null ? {} : { project }),
   };
 }

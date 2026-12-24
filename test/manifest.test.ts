@@ -182,8 +182,15 @@ test("rejects v2 data in a v1 manifest and malformed Project ids", () => {
   );
   assert.deepEqual(validateManifest(v2), []);
   const bad = structuredClone(v2);
-  delete bad.project.fields.status.options.done;
+  bad.project.fields.status.options.done = "";
   assert.match(validateManifest(bad).join("\n"), /status\.options\.done/);
+  // Options and the Priority field may be missing: the user can decline to add them.
+  const partial = structuredClone(v2);
+  delete partial.project.fields.status.options.blocked;
+  delete partial.project.fields.priority;
+  assert.deepEqual(validateManifest(partial), []);
+  partial.project.fields.status.options = {};
+  assert.match(validateManifest(partial).join("\n"), /options must not be empty/);
   assert.match(
     validateManifest({ ...v2, schemaVersion: 3 }).join("\n"),
     /schemaVersion must be one of 1, 2/,

@@ -70,6 +70,7 @@ import { formatMerged, formatRead, readMerged, readRunLog, readThread } from "./
 import { scanSecrets } from "./lib/secrets.ts";
 import { lintTitle, TRACKERS, type Tracker } from "./lib/title.ts";
 import { loadTrust } from "./lib/trust.ts";
+import { planProject } from "./lib/project.ts";
 import { writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -202,6 +203,13 @@ function humanPlan(plan: Plan): string {
   for (const entry of plan.entries) {
     if (entry.kind === "file" && entry.gated) lines.push("", entry.diff.trimEnd());
     if (entry.kind === "repo-create") lines.push("", `$ ${entry.command.join(" ")}`);
+  }
+  if (plan.project && plan.project.blocked === null) {
+    lines.push("", `Projects (${plan.project.desired.owner}):`);
+    for (const entry of plan.project.entries)
+      lines.push(
+        `  ${entry.action.padEnd(13)} ${entry.id}${entry.gated ? " 🔒 needs yes" : entry.action === "conflict" ? " ⛔ needs your decision" : ""} — ${entry.reason}`,
+      );
   }
   for (const note of plan.notes) lines.push("", `ℹ️  ${note}`);
   return lines.join("\n");
@@ -338,7 +346,9 @@ async function buildPlan(env: Env, answersPath: string): Promise<Plan> {
   env.ctx.repo = answers.repo;
   const info = offline ? null : await repoView(env.ctx, answers.repo);
   const labels = info ? await listLabels(env.ctx, answers.repo) : null;
+  const { manifest } = readManifest(env.root);
   return computePlan({
+    project: await planProject(env.ctx, answers, manifest, { offline, repoExists: info !== null }),
     root: env.root,
     answers,
     manifest: readManifest(env.root).manifest,
