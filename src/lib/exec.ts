@@ -16,6 +16,7 @@
  * - When CUTWATER_LOG names a file, every call is appended to it as a JSON
  *   line, which the idempotency tests use to count mutations.
  */
+import { GRAPHQL, operationOf, type GraphqlName } from "./graphql.ts";
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { CutwaterError, classifyGhFailure, remediationFor } from "./errors.ts";
@@ -93,6 +94,8 @@ export interface ExecContext {
    * takes no `--owner`, so it is allowed only for these ids.
    */
   projectIds: Set<string>;
+  /** Field node ids read from a verified Project; only their options may be changed. */
+  projectFieldIds: Set<string>;
   /** Mutating commands skipped because of dry-run. */
   planned: PlannedCommand[];
   /** Base delay for retries in milliseconds. */
@@ -114,6 +117,7 @@ export function createContext(overrides: Partial<ExecContext> = {}): ExecContext
     repo: null,
     viewer: null,
     projectIds: new Set(),
+    projectFieldIds: new Set(),
     planned: [],
     retryBaseMs: envBase !== undefined && envBase !== "" ? Number(envBase) : DEFAULT_RETRY_BASE_MS,
     logFile: process.env.CUTWATER_LOG ?? null,
@@ -268,11 +272,17 @@ export function parseApiArgs(args: string[]): ApiCall {
   return { method: method ?? (sendsBody ? "POST" : "GET"), path: path ?? "" };
 }
 
-export function isMutating(cmd: string, args: string[]): boolean {
+/** `gh api graphql --input -` and nothing else; the body decides what it does. */
+function isGraphql(args: string[]): boolean {
+  return args[0] === "api" && args[1] === "graphql";
+}
+
+export function isMutating(cmd: string, args: string[], input?: string): boolean {
   if (cmd !== "gh") return false;
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (GH_WRITE.has(verb)) return true;
   if (args[0] === "project") return PROJECT_VERBS[args[1] ?? ""]?.write ?? false;
+  if (isGraphql(args)) return operationOf(input)?.operation.write ?? true;
   if (args[0] === "api") return parseApiArgs(args).method !== "GET";
   return false;
 }
@@ -285,6 +295,9 @@ function forbidden(message: string): CutwaterError {
 export interface PinScope {
   viewer?: string | null;
   projectIds?: ReadonlySet<string>;
+  projectFieldIds?: ReadonlySet<string>;
+  /** The request body, which is what a GraphQL call is judged by. */
+  input?: string | undefined;
 }
 
 /** Refuse any command outside the allowlist. Throws FORBIDDEN. */
@@ -319,6 +332,21 @@ export function assertAllowed(
 
   if (args[0] === "project") {
     assertProjectCall(args, pinnedRepo, scope);
+    return;
+  }
+
+  if (isGraphql(args)) {
+    if (args.length !== 4 || args[2] !== "--input" || args[3] !== "-")
+      throw forbidden("gh api graphql takes only --input - from cutwater");
+    const found = operationOf(scope.input);
+    if (found === null)
+      throw forbidden("gh api graphql: the query is not one of cutwater's registered documents");
+    const refusal = found.operation.refuse(found.variables, {
+      pinnedRepo,
+      projectIds: scope.projectIds ?? new Set(),
+      projectFieldIds: scope.projectFieldIds ?? new Set(),
+    });
+    if (refusal !== null) throw forbidden(`gh api graphql ${found.name}: ${refusal}`);
     return;
   }
 
@@ -537,8 +565,8 @@ export interface CallOptions {
  * Whether resending this call after a lost response is harmless. Reads and
  * upserts are; creates are not, because the first attempt may have landed.
  */
-export function isReplaySafe(cmd: string, args: string[]): boolean {
-  if (!isMutating(cmd, args)) return true;
+export function isReplaySafe(cmd: string, args: string[], input?: string): boolean {
+  if (!isMutating(cmd, args, input)) return true;
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (verb === "label create") return args.includes("--force");
   if (args[0] === "project") return !PROJECT_NO_RETRY.has(args[1] ?? "");
@@ -560,8 +588,13 @@ export async function run(
   args: string[],
   opts: CallOptions = {},
 ): Promise<RunResult> {
-  assertAllowed(cmd, args, ctx.repo, { viewer: ctx.viewer, projectIds: ctx.projectIds });
-  const mutating = isMutating(cmd, args);
+  assertAllowed(cmd, args, ctx.repo, {
+    viewer: ctx.viewer,
+    projectIds: ctx.projectIds,
+    projectFieldIds: ctx.projectFieldIds,
+    input: opts.input,
+  });
+  const mutating = isMutating(cmd, args, opts.input);
   if (mutating && ctx.dryRun) {
     ctx.planned.push({ cmd, args });
     log(ctx, { cmd, args, mutating, dryRun: true, skipped: true });
@@ -589,7 +622,7 @@ export async function run(
     const failure = classifyGhFailure(result.stderr);
     // A lost response may hide a create that succeeded (#45): check before resending,
     // and after the last attempt too, so a landed mutation is never reported as failed.
-    if (failure.transient && !isReplaySafe(cmd, args)) {
+    if (failure.transient && !isReplaySafe(cmd, args, opts.input)) {
       if (opts.reconcile === undefined) {
         if (opts.allowFailure) return result;
         throw unknownOutcome(args, result, failure.status);
@@ -647,4 +680,17 @@ export async function ghJson<T>(ctx: ExecContext, args: string[]): Promise<T> {
   } catch {
     throw new CutwaterError("REMOTE", `gh ${args.slice(0, 2).join(" ")} returned invalid JSON`);
   }
+}
+
+/** Run one registered GraphQL document and return its `data`. */
+export async function graphql<T>(
+  ctx: ExecContext,
+  name: GraphqlName,
+  variables: Record<string, unknown>,
+  opts: Pick<CallOptions, "reconcile"> = {},
+): Promise<T | null> {
+  const input = JSON.stringify({ query: GRAPHQL[name].document, variables });
+  const result = await gh(ctx, ["api", "graphql", "--input", "-"], { ...opts, input });
+  if (result.stdout.trim() === "") return null;
+  return (JSON.parse(result.stdout) as { data?: T }).data ?? null;
 }

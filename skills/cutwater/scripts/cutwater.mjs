@@ -96,7 +96,7 @@ function classifyGhFailure(stderr) {
   if (status2 === 403 || text.includes("resource not accessible") || text.includes("missing required scope") || text.includes("requires the") || text.includes("must have admin rights")) {
     return { code: "SCOPE", transient: false, status: status2 };
   }
-  if (status2 === 404 || text.includes("could not resolve to a repository") || text.includes("could not resolve to a projectv2") || text.includes("not found")) {
+  if (status2 === 404 || text.includes("could not resolve to a repository") || text.includes("could not resolve to a projectv2") || text.includes("could not resolve to a node") || text.includes("not found")) {
     return { code: "NOT_FOUND", transient: false, status: status2 };
   }
   if (status2 === 409 || text.includes("already exists") || text.includes("already_exists")) {
@@ -376,6 +376,43 @@ function detect(root) {
   return { stack, evidence, name, description };
 }
 
+// src/lib/graphql.ts
+var projectPinned = (variables, scope) => typeof variables.id === "string" && scope.projectIds.has(variables.id) ? null : "the Project is not verified as the pinned owner's";
+var GRAPHQL = {
+  /** Fields with their data type; `gh project field-list` reports neither type nor color. */
+  projectFields: {
+    write: false,
+    document: "query CutwaterProjectFields($id:ID!){node(id:$id){... on ProjectV2{fields(first:100){nodes{... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name color description}}}}}}}",
+    refuse: projectPinned
+  },
+  /** Replaces the whole option list, so every existing option must be sent with its id. */
+  updateFieldOptions: {
+    write: true,
+    document: "mutation CutwaterFieldOptions($fieldId:ID!,$options:[ProjectV2SingleSelectFieldOptionInput!]!){updateProjectV2Field(input:{fieldId:$fieldId,singleSelectOptions:$options}){projectV2Field{... on ProjectV2SingleSelectField{id options{id name}}}}}",
+    refuse: (variables, scope) => typeof variables.fieldId === "string" && scope.projectFieldIds.has(variables.fieldId) ? null : "the field is not verified as part of the pinned owner's Project"
+  }
+};
+function operationOf(body) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body ?? "");
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object") return null;
+  const { query, variables, ...rest } = parsed;
+  if (Object.keys(rest).length > 0 || variables === null || typeof variables !== "object")
+    return null;
+  for (const [name, operation] of Object.entries(GRAPHQL))
+    if (operation.document === query)
+      return {
+        name,
+        operation,
+        variables
+      };
+  return null;
+}
+
 // src/lib/exec.ts
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -427,6 +464,7 @@ function createContext(overrides = {}) {
     repo: null,
     viewer: null,
     projectIds: /* @__PURE__ */ new Set(),
+    projectFieldIds: /* @__PURE__ */ new Set(),
     planned: [],
     retryBaseMs: envBase !== void 0 && envBase !== "" ? Number(envBase) : DEFAULT_RETRY_BASE_MS,
     logFile: process.env.CUTWATER_LOG ?? null,
@@ -557,11 +595,15 @@ function parseApiArgs(args) {
   }
   return { method: method ?? (sendsBody ? "POST" : "GET"), path: path ?? "" };
 }
-function isMutating(cmd, args) {
+function isGraphql(args) {
+  return args[0] === "api" && args[1] === "graphql";
+}
+function isMutating(cmd, args, input) {
   if (cmd !== "gh") return false;
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (GH_WRITE.has(verb)) return true;
   if (args[0] === "project") return PROJECT_VERBS[args[1] ?? ""]?.write ?? false;
+  if (isGraphql(args)) return operationOf(input)?.operation.write ?? true;
   if (args[0] === "api") return parseApiArgs(args).method !== "GET";
   return false;
 }
@@ -589,6 +631,20 @@ function assertAllowed(cmd, args, pinnedRepo, scope = {}) {
   if (args[0] === "--version") return;
   if (args[0] === "project") {
     assertProjectCall(args, pinnedRepo, scope);
+    return;
+  }
+  if (isGraphql(args)) {
+    if (args.length !== 4 || args[2] !== "--input" || args[3] !== "-")
+      throw forbidden("gh api graphql takes only --input - from cutwater");
+    const found = operationOf(scope.input);
+    if (found === null)
+      throw forbidden("gh api graphql: the query is not one of cutwater's registered documents");
+    const refusal = found.operation.refuse(found.variables, {
+      pinnedRepo,
+      projectIds: scope.projectIds ?? /* @__PURE__ */ new Set(),
+      projectFieldIds: scope.projectFieldIds ?? /* @__PURE__ */ new Set()
+    });
+    if (refusal !== null) throw forbidden(`gh api graphql ${found.name}: ${refusal}`);
     return;
   }
   if (args[0] === "api") {
@@ -737,8 +793,8 @@ function log(ctx, entry) {
   } catch {
   }
 }
-function isReplaySafe(cmd, args) {
-  if (!isMutating(cmd, args)) return true;
+function isReplaySafe(cmd, args, input) {
+  if (!isMutating(cmd, args, input)) return true;
   const verb = `${args[0] ?? ""} ${args[1] ?? ""}`;
   if (verb === "label create") return args.includes("--force");
   if (args[0] === "project") return !PROJECT_NO_RETRY.has(args[1] ?? "");
@@ -751,8 +807,13 @@ function isReplaySafe(cmd, args) {
 }
 var sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms));
 async function run(ctx, cmd, args, opts = {}) {
-  assertAllowed(cmd, args, ctx.repo, { viewer: ctx.viewer, projectIds: ctx.projectIds });
-  const mutating = isMutating(cmd, args);
+  assertAllowed(cmd, args, ctx.repo, {
+    viewer: ctx.viewer,
+    projectIds: ctx.projectIds,
+    projectFieldIds: ctx.projectFieldIds,
+    input: opts.input
+  });
+  const mutating = isMutating(cmd, args, opts.input);
   if (mutating && ctx.dryRun) {
     ctx.planned.push({ cmd, args });
     log(ctx, { cmd, args, mutating, dryRun: true, skipped: true });
@@ -775,7 +836,7 @@ async function run(ctx, cmd, args, opts = {}) {
       throw new CutwaterError("USAGE", `git ${args.join(" ")} failed: ${result.stderr.trim()}`);
     }
     const failure = classifyGhFailure(result.stderr);
-    if (failure.transient && !isReplaySafe(cmd, args)) {
+    if (failure.transient && !isReplaySafe(cmd, args, opts.input)) {
       if (opts.reconcile === void 0) {
         if (opts.allowFailure) return result;
         throw unknownOutcome(args, result, failure.status);
@@ -821,6 +882,12 @@ async function ghJson(ctx, args) {
   } catch {
     throw new CutwaterError("REMOTE", `gh ${args.slice(0, 2).join(" ")} returned invalid JSON`);
   }
+}
+async function graphql(ctx, name, variables, opts = {}) {
+  const input = JSON.stringify({ query: GRAPHQL[name].document, variables });
+  const result = await gh(ctx, ["api", "graphql", "--input", "-"], { ...opts, input });
+  if (result.stdout.trim() === "") return null;
+  return JSON.parse(result.stdout).data ?? null;
 }
 
 // src/lib/templates.ts
@@ -1677,8 +1744,9 @@ function validateField(name, value, options) {
   if (!isObject(opts)) return [...errors, `${at}.options must be an object`];
   for (const key of Object.keys(opts))
     if (!options.includes(key)) errors.push(`unknown ${at} option "${key}"`);
+  if (Object.keys(opts).length === 0) errors.push(`${at}.options must not be empty`);
   for (const key of options)
-    if (typeof opts[key] !== "string" || opts[key] === "")
+    if (key in opts && (typeof opts[key] !== "string" || opts[key] === ""))
       errors.push(`${at}.options.${key} must be an option id`);
   return errors;
 }
@@ -1717,7 +1785,8 @@ function validateProject(value) {
     for (const key of Object.keys(fields))
       if (key !== "status" && key !== "priority") errors.push(`unknown project field "${key}"`);
     errors.push(...validateField("status", fields.status, STATUS_OPTIONS));
-    errors.push(...validateField("priority", fields.priority, PRIORITY_OPTIONS));
+    if ("priority" in fields)
+      errors.push(...validateField("priority", fields.priority, PRIORITY_OPTIONS));
   }
   return errors;
 }
@@ -4389,9 +4458,10 @@ function computePlan(input) {
     notes.push(
       "Wiki chosen: run `wiki-check`; GitHub requires the first wiki page to be created in the web UI."
     );
-  if (answers.project?.enabled)
+  const project = input.project ?? null;
+  if (project !== null)
     notes.push(
-      `Projects chosen (${answers.project.mode === "adopt" ? `adopt #${answers.project.number}` : `create "${answers.project.title}"`}): run \`cw preflight --needs project\` first; the board is set up after the setup commit.`
+      project.blocked === null ? "Projects chosen: after `apply` and before the setup commit, run `project ensure --plan <plan> --yes <ids>`." : `Projects chosen, but the board could not be planned (${project.blocked.code}): ${project.blocked.message} ${project.blocked.remediation}`
     );
   const fileEntries = entries.filter((entry) => entry.kind === "file");
   const count = (action) => fileEntries.filter((entry) => entry.action === action).length;
@@ -4418,7 +4488,7 @@ function computePlan(input) {
     skip: count("skip"),
     gated,
     manifest: manifestAction,
-    noChanges: gated.length === 0 && count("create") === 0 && !labelsPending && manifestAction === "skip"
+    noChanges: gated.length === 0 && count("create") === 0 && !labelsPending && manifestAction === "skip" && (project === null || project.entries.every((entry) => entry.action === "skip")) && !project?.blocked
   };
   return {
     planVersion: 1,
@@ -4427,8 +4497,268 @@ function computePlan(input) {
     answers,
     entries,
     summary: summary2,
-    notes
+    notes,
+    ...project === null ? {} : { project }
   };
+}
+
+// src/lib/project.ts
+var FIELD_SPECS = {
+  status: {
+    key: "status",
+    name: "Status",
+    dataType: "SINGLE_SELECT",
+    options: [
+      ["todo", "Todo"],
+      ["inProgress", "In Progress"],
+      ["inReview", "In Review"],
+      ["blocked", "Blocked"],
+      ["done", "Done"]
+    ]
+  },
+  priority: {
+    key: "priority",
+    name: "Priority",
+    dataType: "SINGLE_SELECT",
+    options: [
+      ["p0", "P0"],
+      ["p1", "P1"],
+      ["p2", "P2"],
+      ["p3", "P3"]
+    ]
+  },
+  size: {
+    key: "size",
+    name: "Size",
+    dataType: "SINGLE_SELECT",
+    options: [
+      ["xs", "XS"],
+      ["s", "S"],
+      ["m", "M"],
+      ["l", "L"],
+      ["xl", "XL"]
+    ]
+  },
+  "target-date": { key: "target-date", name: "Target date", dataType: "DATE", options: [] }
+};
+function desiredProject(answers, manifest) {
+  const choice = answers.project;
+  if (!choice?.enabled) return null;
+  const recorded = manifest?.project?.number ?? null;
+  return {
+    owner: choice.owner,
+    repo: answers.repo,
+    mode: choice.mode,
+    title: choice.title,
+    number: choice.mode === "adopt" ? choice.number ?? null : recorded,
+    // Status is the board's backbone, so it is always part of the mapping.
+    fields: [.../* @__PURE__ */ new Set(["status", ...choice.fields])].map((key) => FIELD_SPECS[key])
+  };
+}
+async function observeProject(ctx, owner, number, repo) {
+  let view;
+  try {
+    view = await ghJson(ctx, [
+      ...["project", "view", String(number), "--owner", owner],
+      ...["--format", "json"]
+    ]);
+  } catch (error) {
+    if (error instanceof CutwaterError && error.code === "NOT_FOUND") return null;
+    throw error;
+  }
+  if (view.owner.login.toLowerCase() !== owner.toLowerCase())
+    throw new CutwaterError("FORBIDDEN", `Project #${number} belongs to ${view.owner.login}`);
+  ctx.projectIds.add(view.id);
+  const data = await graphql(ctx, "projectFields", { id: view.id });
+  const fields = (data?.node?.fields.nodes ?? []).flatMap(
+    (field) => field.id !== void 0 && field.name !== void 0 ? [
+      {
+        id: field.id,
+        name: field.name,
+        dataType: field.dataType ?? "UNKNOWN",
+        options: field.options ?? []
+      }
+    ] : []
+  );
+  for (const field of fields) ctx.projectFieldIds.add(field.id);
+  const linked = repo === null ? null : await linkedProjects(ctx, repo);
+  return {
+    number: view.number,
+    id: view.id,
+    title: view.title,
+    url: view.url,
+    closed: view.closed,
+    owner: view.owner.login,
+    ownerType: view.owner.type === "Organization" ? "organization" : "user",
+    linked: (linked ?? []).some((project) => project.number === view.number),
+    fields
+  };
+}
+async function projectsTitled(ctx, owner, title) {
+  const { projects } = await ghJson(ctx, [
+    ...["project", "list", "--owner", owner],
+    ...["--limit", "1000", "--format", "json"]
+  ]);
+  return projects.filter((project) => project.title === title).map((project) => project.number);
+}
+function matchField(spec, observed, recorded) {
+  const id = recorded?.id === observed.id && (spec.key === "status" || spec.key === "priority") ? recorded.fields[spec.key]?.id : void 0;
+  return observed.fields.find((field) => field.id === id) ?? observed.fields.find((field) => field.name.toLowerCase() === spec.name.toLowerCase()) ?? null;
+}
+function matchOptions(spec, field, recorded) {
+  const known = spec.key === "status" || spec.key === "priority" ? { ...recorded?.fields[spec.key]?.options } : {};
+  const found = {};
+  for (const [key, name] of spec.options) {
+    const option = field.options.find((o) => o.id === known[key]) ?? field.options.find((o) => o.name.toLowerCase() === name.toLowerCase());
+    if (option) found[key] = option.id;
+  }
+  return found;
+}
+function diffProject(desired, observed, recorded, foundByTitle = false) {
+  const entries = [];
+  const add = (entry) => entries.push({ ...entry, kind: "project" });
+  const known = observed !== null && recorded?.id === observed.id;
+  if (observed === null)
+    add({
+      id: "project-create",
+      action: "create",
+      gated: true,
+      reason: `create the Project "${desired.title}" for ${desired.owner}`
+    });
+  else if (observed.closed) {
+    add({
+      id: "project-conflict:closed",
+      action: "conflict",
+      gated: false,
+      reason: `Project #${observed.number} is closed; reopen it on GitHub or choose another`
+    });
+    return entries;
+  } else if (!known)
+    add({
+      id: "project-adopt",
+      action: "adopt",
+      gated: true,
+      reason: foundByTitle ? `Project #${observed.number} already has the title "${desired.title}": adopt it, or change project.title to create another` : `use the existing Project #${observed.number} "${observed.title}"`
+    });
+  if (!observed?.linked)
+    add({
+      id: "project-link",
+      action: "link",
+      gated: true,
+      reason: `link the Project to ${desired.repo}`
+    });
+  const covered = !known;
+  for (const spec of desired.fields) {
+    const field = observed === null ? spec.key === "status" ? {
+      id: "",
+      name: "Status",
+      dataType: "SINGLE_SELECT",
+      options: ["Todo", "In Progress", "Done"].map((name) => ({ id: name, name }))
+    } : null : matchField(spec, observed, recorded);
+    if (field === null) {
+      const names = spec.options.map(([, name]) => name);
+      add({
+        id: `project-field-create:${spec.key}`,
+        action: "field-create",
+        gated: !covered,
+        field: spec.key,
+        reason: `add the ${spec.name} field${names.length > 0 ? ` with ${names.join(", ")}` : ""}`
+      });
+      continue;
+    }
+    if (field.dataType !== spec.dataType) {
+      add({
+        id: `project-conflict:${spec.key}`,
+        action: "conflict",
+        gated: false,
+        field: spec.key,
+        reason: `the board has a field "${field.name}" of type ${field.dataType}, but ${spec.name} needs ${spec.dataType}; rename that field on GitHub, or leave ${spec.key} out of project.fields`
+      });
+      continue;
+    }
+    const present = matchOptions(spec, field, recorded);
+    const missing = spec.options.filter(([key]) => !(key in present)).map(([, name]) => name);
+    if (missing.length > 0)
+      add({
+        id: `project-field-options:${spec.key}`,
+        action: "field-options",
+        // On a board made in this run the options are part of creating it.
+        gated: observed !== null,
+        field: spec.key,
+        addOptions: missing,
+        reason: `add ${missing.join(", ")} to ${field.name}; its existing options stay`
+      });
+  }
+  if (entries.length === 0)
+    add({
+      id: "project",
+      action: "skip",
+      gated: false,
+      reason: `Project #${observed?.number} already matches`
+    });
+  return entries;
+}
+async function planProject(ctx, answers, manifest, opts) {
+  const desired = desiredProject(answers, manifest);
+  if (desired === null) return null;
+  const plan = { desired, observed: null, entries: [], blocked: null };
+  if (opts.offline) {
+    plan.blocked = {
+      code: "OFFLINE",
+      message: "The board was not checked in offline mode.",
+      remediation: "Run `plan` again without --offline."
+    };
+    return plan;
+  }
+  try {
+    return { ...plan, ...await liveDiff(ctx, desired, manifest?.project ?? null, opts) };
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    plan.blocked = {
+      code: error.code === "SCOPE" ? "SCOPE_PROJECT" : error.code,
+      message: error.message,
+      remediation: error.remediation
+    };
+    return plan;
+  }
+}
+async function liveDiff(ctx, desired, recorded, opts) {
+  const repo = opts.repoExists ? desired.repo : null;
+  if (desired.number !== null) {
+    const observed2 = await observeProject(ctx, desired.owner, desired.number, repo);
+    if (observed2 !== null) return { observed: observed2, entries: diffProject(desired, observed2, recorded) };
+    if (desired.mode === "adopt")
+      return {
+        observed: null,
+        entries: [
+          {
+            id: "project-conflict:missing",
+            kind: "project",
+            action: "conflict",
+            gated: false,
+            reason: `${desired.owner} has no Project #${desired.number}`
+          }
+        ]
+      };
+  }
+  const [number, ...others] = await projectsTitled(ctx, desired.owner, desired.title);
+  if (number === void 0)
+    return { observed: null, entries: diffProject(desired, null, recorded) };
+  if (others.length > 0)
+    return {
+      observed: null,
+      entries: [
+        {
+          id: "project-conflict:title",
+          kind: "project",
+          action: "conflict",
+          gated: false,
+          reason: `Projects ${[number, ...others].map((n) => `#${n}`).join(", ")} all have the title "${desired.title}": set project.mode to adopt with the right number, or change the title`
+        }
+      ]
+    };
+  const observed = await observeProject(ctx, desired.owner, number, repo);
+  return { observed, entries: diffProject(desired, observed, recorded, true) };
 }
 
 // src/cli.ts
@@ -4551,6 +4881,13 @@ function humanPlan(plan) {
     if (entry.kind === "file" && entry.gated) lines.push("", entry.diff.trimEnd());
     if (entry.kind === "repo-create") lines.push("", `$ ${entry.command.join(" ")}`);
   }
+  if (plan.project && plan.project.blocked === null) {
+    lines.push("", `Projects (${plan.project.desired.owner}):`);
+    for (const entry of plan.project.entries)
+      lines.push(
+        `  ${entry.action.padEnd(13)} ${entry.id}${entry.gated ? " 🔒 needs yes" : entry.action === "conflict" ? " ⛔ needs your decision" : ""} — ${entry.reason}`
+      );
+  }
   for (const note of plan.notes) lines.push("", `ℹ️  ${note}`);
   return lines.join("\n");
 }
@@ -4671,7 +5008,9 @@ async function buildPlan(env, answersPath) {
   env.ctx.repo = answers.repo;
   const info = offline ? null : await repoView(env.ctx, answers.repo);
   const labels = info ? await listLabels(env.ctx, answers.repo) : null;
+  const { manifest } = readManifest(env.root);
   return computePlan({
+    project: await planProject(env.ctx, answers, manifest, { offline, repoExists: info !== null }),
     root: env.root,
     answers,
     manifest: readManifest(env.root).manifest,

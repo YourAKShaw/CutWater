@@ -30,6 +30,9 @@ if (state.killCaller && args.join(" ").includes(state.killCaller)) {
   writeFileSync(statePath, JSON.stringify(state, null, 2));
   process.kill(process.ppid, "SIGKILL");
 }
+// A GraphQL call looks the same whatever it does, so log its operation name too.
+const operation = /"(?:query|mutation) (\w+)/.exec(input)?.[1];
+if (args[1] === "graphql" && operation) args.push(`#${operation}`);
 if (process.env.FAKE_GH_LOG) appendFileSync(process.env.FAKE_GH_LOG, `${JSON.stringify(args)}\n`);
 process.stdout.write(result.stdout);
 process.stderr.write(result.stderr);

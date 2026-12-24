@@ -6,7 +6,7 @@
 // by integration tests. Unsupported commands fail loudly (exit 2).
 import { execFileSync } from "node:child_process";
 import { URLSearchParams } from "node:url";
-import { handleProject } from "./projects.mjs";
+import { handleGraphql, handleProject } from "./projects.mjs";
 
 export function newState(overrides = {}) {
   return {
@@ -193,6 +193,7 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
   }
   if (verb === "pr list") return json(state.repos[repoName]?.pulls ?? []);
 
+  if (verb === "api graphql") return handleGraphql(state, input);
   if (args[0] === "api") {
     const { method, path, fields } = apiArgs(args);
     if (path === "user") {

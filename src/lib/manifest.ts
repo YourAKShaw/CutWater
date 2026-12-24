@@ -33,7 +33,8 @@ export const PRIORITY_OPTIONS = ["p0", "p1", "p2", "p3"] as const;
 
 export interface ManifestProjectField<K extends string> {
   id: string;
-  options: Record<K, string>;
+  /** Only options that exist on the board; the user may decline to add the rest. */
+  options: Partial<Record<K, string>>;
 }
 
 /**
@@ -52,7 +53,8 @@ export interface ManifestProject {
   adopted: boolean;
   fields: {
     status: ManifestProjectField<(typeof STATUS_OPTIONS)[number]>;
-    priority: ManifestProjectField<(typeof PRIORITY_OPTIONS)[number]>;
+    /** Absent when the Priority field was not chosen, or the user declined to create it. */
+    priority?: ManifestProjectField<(typeof PRIORITY_OPTIONS)[number]>;
   };
 }
 
@@ -285,8 +287,9 @@ function validateField(name: string, value: unknown, options: readonly string[])
   if (!isObject(opts)) return [...errors, `${at}.options must be an object`];
   for (const key of Object.keys(opts))
     if (!options.includes(key)) errors.push(`unknown ${at} option "${key}"`);
+  if (Object.keys(opts).length === 0) errors.push(`${at}.options must not be empty`);
   for (const key of options)
-    if (typeof opts[key] !== "string" || opts[key] === "")
+    if (key in opts && (typeof opts[key] !== "string" || opts[key] === ""))
       errors.push(`${at}.options.${key} must be an option id`);
   return errors;
 }
@@ -326,7 +329,8 @@ function validateProject(value: unknown): string[] {
     for (const key of Object.keys(fields))
       if (key !== "status" && key !== "priority") errors.push(`unknown project field "${key}"`);
     errors.push(...validateField("status", fields.status, STATUS_OPTIONS));
-    errors.push(...validateField("priority", fields.priority, PRIORITY_OPTIONS));
+    if ("priority" in fields)
+      errors.push(...validateField("priority", fields.priority, PRIORITY_OPTIONS));
   }
   return errors;
 }

@@ -64,6 +64,8 @@ References never link to each other, because agents sometimes preview files part
 | `lib/read.ts` | The only reader of GitHub text: author-trust gating, invisible-character stripping, injection signals, fencing, CI-log tails, merged PR titles and the title cleaner used by `cw status` |
 | `lib/trust.ts`, `lib/botlist.ts` | Which bots `cw read` trusts, from the manifest and the user-level config; login validation |
 | `lib/issue.ts` | Issue creation with required type, priority and milestone; the missing-metadata check |
+| `lib/project.ts` | GitHub Projects: the wanted board, the live board and the entries between them ([ADR 0010](adr/0010-github-projects.md)) |
+| `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |
 | `lib/intent.ts` | Crash-safe issue creation: the journal, the marker and recovery ([ADR 0011](adr/0011-crash-safe-issue-creation.md)) |
 | `lib/github.ts` | Reactions, status, wiki check |
 | `cli.ts` | Subcommands, `--json` and human output, exit codes |
