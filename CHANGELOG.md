@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- The task loop opens every PR as a draft, marks it ready only on green CI, and returns it to draft before pushing requested changes, so auto-review bots run once per round ([#68](https://github.com/YourAKShaw/CutWater/issues/68)).
 - The interview collects Projects choices in the same single round (`project` in `answers.json`, off by default). `cw defaults` proposes adopting a board already linked to the repository, validation reports every Projects problem at once, and a v0.1 `projectsBoard` title still works ([#11](https://github.com/YourAKShaw/CutWater/issues/11)).
 - Manifest schema v2 records the GitHub Project (`project` with verified node ids, and `choices.project`). v1 manifests stay readable and byte-identical until a Project is applied; the deprecated `choices.projectsBoard` is migrated on read, and `manifest validate` reports the version ([#10](https://github.com/YourAKShaw/CutWater/issues/10)).
 - `cw preflight --needs project` checks the token's Projects access only when Projects are chosen: a missing or read-only scope exits 3 with `gh auth refresh -s project`, a fine-grained token gets one read probe, and org repositories get a policy note. Projects scope errors from gh get a tailored fix ([#9](https://github.com/YourAKShaw/CutWater/issues/9)).
