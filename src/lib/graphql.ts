@@ -40,6 +40,13 @@ export const GRAPHQL = {
       "query CutwaterProjectFields($id:ID!){node(id:$id){... on ProjectV2{fields(first:100){nodes{... on ProjectV2FieldCommon{id name dataType} ... on ProjectV2SingleSelectField{options{id name color description}}}}}}}",
     refuse: projectPinned,
   },
+  /** One page of cards with labels and single-select values, for `cw status`. */
+  boardItems: {
+    write: false,
+    document:
+      "query CutwaterBoardItems($id:ID!,$after:String){node(id:$id){... on ProjectV2{items(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{id isArchived content{__typename ... on Issue{number title url state repository{nameWithOwner} labels(first:50){nodes{name}} assignees(first:20){nodes{login}}} ... on PullRequest{number title url state isDraft repository{nameWithOwner} labels(first:50){nodes{name}} assignees(first:20){nodes{login}}}} fieldValues(first:50){nodes{... on ProjectV2ItemFieldSingleSelectValue{optionId name field{... on ProjectV2SingleSelectField{id}}}}}}}}}}",
+    refuse: projectPinned,
+  },
   /** Replaces the whole option list, so every existing option must be sent with its id. */
   updateFieldOptions: {
     write: true,

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** Small read-mostly GitHub helpers: reactions, status and wiki checks. */
+import { boardReport, type BoardReport } from "./board.ts";
+import type { Manifest } from "./manifest.ts";
 import { CutwaterError } from "./errors.ts";
 import { gh, ghJson, git, type ExecContext } from "./exec.ts";
 import { missingMetadata, openMilestones, type IncompleteIssue } from "./issue.ts";
@@ -133,6 +135,10 @@ export interface StatusReport {
   branchesWithoutPr: string[];
   /** Open issues without a type, a priority or (when one is open) a milestone. */
   incompleteIssues: IncompleteIssue[];
+  /** The Project board; null when there is none or it could not be read. */
+  board: BoardReport | null;
+  /** Why there is no board section. */
+  boardNote: string | null;
   /** Injection signals found in issue and PR titles (titles are cleaned). */
   signals: InjectionSignal[];
 }
@@ -171,7 +177,12 @@ async function incompleteIssues(ctx: ExecContext, repo: string): Promise<Incompl
     .filter((issue) => issue.missing.length > 0);
 }
 
-export async function status(ctx: ExecContext, repo: string, login: string): Promise<StatusReport> {
+export async function status(
+  ctx: ExecContext,
+  repo: string,
+  login: string,
+  manifest: Manifest | null = null,
+): Promise<StatusReport> {
   const issues = await ghJson<IssueRow[]>(ctx, [
     "issue",
     "list",
@@ -215,9 +226,12 @@ export async function status(ctx: ExecContext, repo: string, login: string): Pro
   );
   const prBranches = new Set(pulls.map((pull) => pull.headRefName));
   const signals: InjectionSignal[] = [];
+  const { board, note } = await boardReport(ctx, repo, login, manifest, signals);
   return {
     repo,
     login,
+    board,
+    boardNote: note,
     issues: issues.map((issue) => ({
       number: issue.number,
       title: cleanTitle(issue.title, `issue #${issue.number} title`, signals),

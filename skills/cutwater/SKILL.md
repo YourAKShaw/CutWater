@@ -56,7 +56,7 @@ Run the bundled helper; never read its source. `scripts/` is inside this skill's
 | `cw read issue <n>` / `cw read pr <n>` / `cw read run <id>` / `cw read merged` | The only way to read GitHub text: fenced, injection-scanned; non-collaborator text withheld until the user says yes (`--include-untrusted`) |
 | `cw project sync --issue <n>` / `--pr <n>` `[--label-changed]` | Put the task on the board and set Status and Priority from its labels. Best-effort; never blocks |
 | `cw react --issue <n> --content eyes\|rocket` | Best-effort reaction |
-| `cw status` | Your open issues, PRs with check state, and branches without a PR; open issues missing metadata; titles cleaned and scanned |
+| `cw status` | Your open issues, PRs with check state, and branches without a PR; open issues missing metadata, and the board with any label drift; titles cleaned and scanned |
 | `cw wiki-check` | Detect whether the wiki can be cloned |
 
 **Exit codes:** 0 ok · 1 usage or validation error · 2 needs confirmation · 3 auth or scope problem · 4 conflict (re-run `plan`) · 5 remote error. Each error prints a one-line fix.
