@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Phase 0 audit: checks a repository against the A1–A18 checklist in
+ * Phase 0 audit: checks a repository against the A1–A20 checklist in
  * references/init-checklist.md and classifies it. Read-only.
  */
+import { CutwaterError } from "./errors.ts";
+import { loadBotConfig, verifyBot } from "./bot.ts";
 import { join } from "node:path";
 import { gh, type ExecContext } from "./exec.ts";
 import { findFile, listDir } from "./fsutil.ts";
@@ -213,7 +215,47 @@ const FIX: Record<string, string> = {
   A15: "ruleset API (gated)",
   A16: "write manifest",
   A18: "`plan`, then `project ensure` (gated)",
+  A20: "`bot guide`, then `bot verify --record`",
 };
+
+/** A20: the chosen App bot, checked live. A machine without its settings proves nothing. */
+async function botItem(
+  manifest: Manifest | null,
+  repo: string | null,
+  verify: typeof verifyBot,
+): Promise<AuditItem> {
+  const item = (status: ItemStatus, detail: string): AuditItem => ({
+    ...{ id: "A20", title: "Bot identity", status, detail, fix: FIX.A20 ?? "" },
+    found: manifest?.bot?.login ?? null,
+    required: status === "pass" || status === "fail",
+  });
+  const identity = manifest?.choices.identity;
+  if (identity !== "bot")
+    return item("n/a", identity === "user" ? "the user chose their own account" : "never asked");
+  const recorded = manifest?.bot;
+  if (recorded === undefined) return item("fail", "chosen, but not verified yet");
+  if (repo === null) return item("unknown", "needs a reachable GitHub repository");
+  try {
+    const config = loadBotConfig();
+    if (config === null)
+      return item("unknown", `${recorded.login}: no App settings on this machine`);
+    const report = await verify(config, repo);
+    if (report.bot.login !== recorded.login)
+      return item(
+        "fail",
+        `recorded ${recorded.login}, but the settings are for ${report.bot.login}`,
+      );
+    if (report.missing.length > 0) return item("fail", `lacks ${report.missing.join(", ")}`);
+    return item("pass", recorded.login);
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    // Trouble on the network says nothing about the bot.
+    return item(
+      error.code === "REMOTE" ? "unknown" : "fail",
+      `${recorded.login}: ${error.message}`,
+    );
+  }
+}
 
 /** A18: the chosen Project, checked live. What cannot be checked never counts against setup. */
 async function projectItem(
@@ -240,6 +282,8 @@ export interface AuditOptions {
   repoInfo: RepoInfo | null;
   offline: boolean;
   acceptOrgDefaults: boolean;
+  /** Tests replace the network call. */
+  verifyBot?: typeof verifyBot;
 }
 
 async function orgDefault(
@@ -434,6 +478,9 @@ export async function audit(ctx: ExecContext, opts: AuditOptions): Promise<Audit
   });
 
   items.push(await projectItem(ctx, manifestRead.manifest, online ? opts.repo : null));
+  items.push(
+    await botItem(manifestRead.manifest, online ? opts.repo : null, opts.verifyBot ?? verifyBot),
+  );
 
   const requiredItems = items.filter((item) => item.required);
   const passing = (item: AuditItem) =>
@@ -444,7 +491,8 @@ export async function audit(ctx: ExecContext, opts: AuditOptions): Promise<Audit
   else if (requiredItems.every(passing)) classification = "fully-set-up";
   else classification = "partially-set-up";
 
-  if (opts.offline) notes.push("Offline mode: remote checks (A1, A14, A15, A18) were not run.");
+  if (opts.offline)
+    notes.push("Offline mode: remote checks (A1, A14, A15, A18, A20) were not run.");
   if (orgDefaultsPending.length > 0) {
     notes.push(
       `Org-level defaults cover ${orgDefaultsPending.join(", ")}; ask the user whether they count, then re-run with --accept-org-defaults.`,

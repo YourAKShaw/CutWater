@@ -95,6 +95,8 @@ export interface Manifest {
     trustedBots?: string[];
     /** v2 only. Third-party review bots the repository opted in to. */
     trustedReviewers?: string[];
+    /** v2 only. Who acts on GitHub; missing means it was never asked. */
+    identity?: "bot" | "user";
     /** v2 only. The external tracker issue titles link to; missing means none. */
     tracker?: Tracker;
     /** v2 only. The tracker project key, such as ABC. */
@@ -107,6 +109,36 @@ export interface Manifest {
   };
   /** v2 only. */
   project?: ManifestProject;
+  /** v2 only. The verified App bot. Never the key, its path or a token. */
+  bot?: ManifestBot;
+}
+
+export interface ManifestBot {
+  slug: string;
+  login: string;
+  installationId: number;
+  permissions: Record<string, string>;
+}
+
+function botProblems(value: unknown): string[] {
+  if (!isObject(value)) return ["bot must be an object"];
+  const errors: string[] = [];
+  for (const key of Object.keys(value))
+    if (!["slug", "login", "installationId", "permissions"].includes(key))
+      errors.push(`unknown bot property "${key}"`);
+  if (typeof value.slug !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(value.slug))
+    errors.push("bot.slug must be an App slug");
+  if (value.login !== `${String(value.slug)}[bot]`) errors.push("bot.login must be <slug>[bot]");
+  if (!Number.isSafeInteger(value.installationId))
+    errors.push("bot.installationId must be an integer");
+  if (
+    !isObject(value.permissions) ||
+    !Object.values(value.permissions).every((level) =>
+      ["read", "write", "admin"].includes(String(level)),
+    )
+  )
+    errors.push("bot.permissions must map names to read, write or admin");
+  return errors;
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
@@ -131,9 +163,17 @@ const CHOICE_KEYS = new Set([
   "trustedReviewers",
   "tracker",
   "trackerKey",
+  "identity",
 ]);
 /** Choices that only a v2 manifest may hold; choosing one upgrades the manifest. */
-const V2_CHOICES = ["project", "trustedBots", "trustedReviewers", "tracker", "trackerKey"] as const;
+const V2_CHOICES = [
+  "project",
+  "trustedBots",
+  "trustedReviewers",
+  "tracker",
+  "trackerKey",
+  "identity",
+] as const;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -154,6 +194,7 @@ export function validateManifest(value: unknown): string[] {
     "choices",
     "applied",
     "project",
+    "bot",
   ]);
   for (const key of Object.keys(value))
     if (!allowed.has(key)) errors.push(`unknown property "${key}"`);
@@ -219,6 +260,13 @@ export function validateManifest(value: unknown): string[] {
       if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
     if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
     errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
+    if ("identity" in choices && !["bot", "user"].includes(String(choices.identity)))
+      errors.push("choices.identity must be bot or user");
+    if ("bot" in value) {
+      if (!v2) errors.push("bot needs schemaVersion 2");
+      if (choices.identity !== "bot") errors.push("bot needs choices.identity bot");
+      errors.push(...botProblems(value.bot));
+    }
     for (const key of ["trustedBots", "trustedReviewers"] as const)
       if (key in choices) errors.push(...botListProblems(`choices.${key}`, choices[key]));
   }
@@ -435,6 +483,9 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
     const list = input.answers[key] ?? input.previous?.choices[key] ?? [];
     if (list.length > 0) choices[key] = [...list];
   }
+  const identity = input.answers.identity ?? input.previous?.choices.identity;
+  if (identity !== undefined) choices.identity = identity;
+  const bot = identity === "bot" ? input.previous?.bot : undefined;
   // The tracker follows the same rule; its key belongs to it, so they move together.
   const from = input.answers.tracker === undefined ? input.previous?.choices : input.answers;
   if (from?.tracker !== undefined && from.tracker !== "none") {
@@ -482,6 +533,7 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
       rulesetId: input.previous?.applied.rulesetId ?? null,
     },
     ...(project ? { project } : {}),
+    ...(bot ? { bot } : {}),
   };
   const changed =
     input.previous === null ||
@@ -489,6 +541,26 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
       serializeManifest({ ...input.previous, updatedAt: "" });
   if (changed) next.updatedAt = input.now;
   return { manifest: next, changed };
+}
+
+/** Record a verified bot; the same object comes back when nothing changed. */
+export function withBot(manifest: Manifest, bot: ManifestBot, now: string): Manifest {
+  if (manifest.choices.identity === "bot" && JSON.stringify(manifest.bot) === JSON.stringify(bot))
+    return manifest;
+  const choices = { ...manifest.choices };
+  delete choices.projectsBoard;
+  const project = migrateProjectChoice(manifest.choices);
+  return {
+    ...manifest,
+    schemaVersion: 2,
+    updatedAt: now,
+    choices: {
+      ...choices,
+      ...(project ? { project } : {}),
+      identity: "bot",
+    },
+    bot,
+  };
 }
 
 export function serializeManifest(manifest: Manifest): string {

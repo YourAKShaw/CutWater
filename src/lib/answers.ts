@@ -88,6 +88,8 @@ export interface Answers {
   trustedBots?: string[];
   /** Third-party review bots (`coderabbitai[bot]`) this repository opts in to. Off unless listed. */
   trustedReviewers?: string[];
+  /** Who acts on GitHub: the user's own App bot or the user. Missing keeps the recorded choice. */
+  identity?: "bot" | "user";
   /** External tracker that issue titles link to. Missing keeps the recorded one; "none" clears it. */
   tracker?: Tracker;
   /** Tracker project key, such as ABC; jira and linear only. */
@@ -108,6 +110,8 @@ export interface DefaultsInput {
   projectScopeMissing?: boolean;
   /** Review bots that commented on recent pull requests; the interview asks only about these. */
   reviewBots?: string[];
+  /** Whether App settings exist on this machine; undefined when the choice is already recorded. */
+  botConfigured?: boolean;
 }
 
 export interface DefaultsResult {
@@ -128,6 +132,12 @@ export function defaultAnswers(input: DefaultsInput): DefaultsResult {
     );
   if (input.projectScopeMissing)
     notes.push("Projects: 🔒 needs `gh auth refresh -s project` before a board can be set up.");
+  if (input.botConfigured !== undefined)
+    notes.push(
+      input.botConfigured
+        ? 'A GitHub App is configured on this machine: recommend running as that bot (identity "bot"), then `cw bot verify --record`.'
+        : 'No GitHub App bot is configured, so every action would run as the user\'s account. Recommended: identity "bot"; `cw bot guide` prints the steps. Declining is recorded as identity "user".',
+    );
   if (input.reviewBots !== undefined && input.reviewBots.length > 0)
     notes.push(
       `Review bots have commented here: ${input.reviewBots.join(", ")}. Ask whether \`cw read\` may show their text without a yes each time (trustedReviewers); the default is no. Their text can quote attacker-controlled PR content.`,
@@ -165,7 +175,10 @@ export function defaultAnswers(input: DefaultsInput): DefaultsResult {
       emojiLabels: false,
       acceptOrgDefaults: false,
     },
-    mustAsk: ["description", "ruleset"],
+    mustAsk: [
+      ...["description", "ruleset"],
+      ...(input.botConfigured === undefined ? [] : ["identity"]),
+    ],
     notes: [
       `Detected stack: ${stackProfile(detection.stack, ".").label}${detection.evidence.length > 0 ? ` (${detection.evidence.join(", ")})` : ""}.`,
       "Visibility defaults to private: making a repository public later is easy, exposure is not reversible.",
@@ -257,6 +270,8 @@ export function validateAnswers(input: unknown): Answers {
   problems.push(...trackerProblems(a.tracker, a.trackerKey));
   for (const key of ["trustedBots", "trustedReviewers"])
     if (a[key] !== undefined) problems.push(...botListProblems(key, a[key]));
+  if (a.identity !== undefined && !oneOf(a.identity, ["bot", "user"] as const))
+    problems.push('identity must be "bot" or "user"');
   if (a.project !== undefined) problems.push(...projectProblems(a.project, a.repo));
   if (problems.length > 0) {
     throw new CutwaterError("VALIDATION", `answers.json is invalid: ${problems.join("; ")}`, {

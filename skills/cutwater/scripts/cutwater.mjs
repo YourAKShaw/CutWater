@@ -6,7 +6,7 @@
 
 // src/cli.ts
 import { readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join10, resolve as resolve2 } from "node:path";
+import { join as join11, resolve as resolve2 } from "node:path";
 
 // src/lib/botlist.ts
 var BOT_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]$/;
@@ -1397,6 +1397,10 @@ function defaultAnswers(input) {
     );
   if (input.projectScopeMissing)
     notes.push("Projects: 🔒 needs `gh auth refresh -s project` before a board can be set up.");
+  if (input.botConfigured !== void 0)
+    notes.push(
+      input.botConfigured ? 'A GitHub App is configured on this machine: recommend running as that bot (identity "bot"), then `cw bot verify --record`.' : 'No GitHub App bot is configured, so every action would run as the user\'s account. Recommended: identity "bot"; `cw bot guide` prints the steps. Declining is recorded as identity "user".'
+    );
   if (input.reviewBots !== void 0 && input.reviewBots.length > 0)
     notes.push(
       `Review bots have commented here: ${input.reviewBots.join(", ")}. Ask whether \`cw read\` may show their text without a yes each time (trustedReviewers); the default is no. Their text can quote attacker-controlled PR content.`
@@ -1434,7 +1438,10 @@ function defaultAnswers(input) {
       emojiLabels: false,
       acceptOrgDefaults: false
     },
-    mustAsk: ["description", "ruleset"],
+    mustAsk: [
+      ...["description", "ruleset"],
+      ...input.botConfigured === void 0 ? [] : ["identity"]
+    ],
     notes: [
       `Detected stack: ${stackProfile(detection.stack, ".").label}${detection.evidence.length > 0 ? ` (${detection.evidence.join(", ")})` : ""}.`,
       "Visibility defaults to private: making a repository public later is easy, exposure is not reversible.",
@@ -1514,6 +1521,8 @@ function validateAnswers(input) {
   problems.push(...trackerProblems(a.tracker, a.trackerKey));
   for (const key of ["trustedBots", "trustedReviewers"])
     if (a[key] !== void 0) problems.push(...botListProblems(key, a[key]));
+  if (a.identity !== void 0 && !oneOf(a.identity, ["bot", "user"]))
+    problems.push('identity must be "bot" or "user"');
   if (a.project !== void 0) problems.push(...projectProblems(a.project, a.repo));
   if (problems.length > 0) {
     throw new CutwaterError("VALIDATION", `answers.json is invalid: ${problems.join("; ")}`, {
@@ -1612,6 +1621,23 @@ var RULESET_NAME = "cutwater-default-branch";
 var PROJECT_ITEMS = ["issues", "issues+prs"];
 var STATUS_OPTIONS = ["todo", "inProgress", "inReview", "blocked", "done"];
 var PRIORITY_OPTIONS = ["p0", "p1", "p2", "p3"];
+function botProblems(value) {
+  if (!isObject(value)) return ["bot must be an object"];
+  const errors = [];
+  for (const key of Object.keys(value))
+    if (!["slug", "login", "installationId", "permissions"].includes(key))
+      errors.push(`unknown bot property "${key}"`);
+  if (typeof value.slug !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(value.slug))
+    errors.push("bot.slug must be an App slug");
+  if (value.login !== `${String(value.slug)}[bot]`) errors.push("bot.login must be <slug>[bot]");
+  if (!Number.isSafeInteger(value.installationId))
+    errors.push("bot.installationId must be an integer");
+  if (!isObject(value.permissions) || !Object.values(value.permissions).every(
+    (level) => ["read", "write", "admin"].includes(String(level))
+  ))
+    errors.push("bot.permissions must map names to read, write or admin");
+  return errors;
+}
 var ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 var CHOICE_KEYS = /* @__PURE__ */ new Set([
   "visibility",
@@ -1633,9 +1659,17 @@ var CHOICE_KEYS = /* @__PURE__ */ new Set([
   "trustedBots",
   "trustedReviewers",
   "tracker",
-  "trackerKey"
+  "trackerKey",
+  "identity"
 ]);
-var V2_CHOICES = ["project", "trustedBots", "trustedReviewers", "tracker", "trackerKey"];
+var V2_CHOICES = [
+  "project",
+  "trustedBots",
+  "trustedReviewers",
+  "tracker",
+  "trackerKey",
+  "identity"
+];
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -1652,7 +1686,8 @@ function validateManifest(value) {
     "defaultBranch",
     "choices",
     "applied",
-    "project"
+    "project",
+    "bot"
   ]);
   for (const key of Object.keys(value))
     if (!allowed.has(key)) errors.push(`unknown property "${key}"`);
@@ -1705,6 +1740,13 @@ function validateManifest(value) {
       if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
     if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
     errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
+    if ("identity" in choices && !["bot", "user"].includes(String(choices.identity)))
+      errors.push("choices.identity must be bot or user");
+    if ("bot" in value) {
+      if (!v2) errors.push("bot needs schemaVersion 2");
+      if (choices.identity !== "bot") errors.push("bot needs choices.identity bot");
+      errors.push(...botProblems(value.bot));
+    }
     for (const key of ["trustedBots", "trustedReviewers"])
       if (key in choices) errors.push(...botListProblems(`choices.${key}`, choices[key]));
   }
@@ -1869,6 +1911,9 @@ function buildManifest(input) {
     const list = input.answers[key] ?? input.previous?.choices[key] ?? [];
     if (list.length > 0) choices[key] = [...list];
   }
+  const identity = input.answers.identity ?? input.previous?.choices.identity;
+  if (identity !== void 0) choices.identity = identity;
+  const bot = identity === "bot" ? input.previous?.bot : void 0;
   const from = input.answers.tracker === void 0 ? input.previous?.choices : input.answers;
   if (from?.tracker !== void 0 && from.tracker !== "none") {
     choices.tracker = from.tracker;
@@ -1906,11 +1951,30 @@ function buildManifest(input) {
       labels: [...input.labels].sort((a, b) => a.localeCompare(b)),
       rulesetId: input.previous?.applied.rulesetId ?? null
     },
-    ...project ? { project } : {}
+    ...project ? { project } : {},
+    ...bot ? { bot } : {}
   };
   const changed = input.previous === null || serializeManifest({ ...next, updatedAt: "" }) !== serializeManifest({ ...input.previous, updatedAt: "" });
   if (changed) next.updatedAt = input.now;
   return { manifest: next, changed };
+}
+function withBot(manifest, bot, now2) {
+  if (manifest.choices.identity === "bot" && JSON.stringify(manifest.bot) === JSON.stringify(bot))
+    return manifest;
+  const choices = { ...manifest.choices };
+  delete choices.projectsBoard;
+  const project = migrateProjectChoice(manifest.choices);
+  return {
+    ...manifest,
+    schemaVersion: 2,
+    updatedAt: now2,
+    choices: {
+      ...choices,
+      ...project ? { project } : {},
+      identity: "bot"
+    },
+    bot
+  };
 }
 function serializeManifest(manifest) {
   return `${JSON.stringify(manifest, null, 2)}
@@ -2446,8 +2510,243 @@ function intFlag(args, name) {
   return Number(value);
 }
 
-// src/lib/audit.ts
+// src/lib/bot.ts
+import { createPrivateKey, sign } from "node:crypto";
+import { statSync as statSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, isAbsolute, join as join7 } from "node:path";
+
+// src/lib/trust.ts
+import { homedir } from "node:os";
 import { join as join6 } from "node:path";
+var NO_TRUST = { bots: /* @__PURE__ */ new Set(), reviewers: /* @__PURE__ */ new Set() };
+function userConfigPath(env = process.env) {
+  return join6(env.XDG_CONFIG_HOME || join6(homedir(), ".config"), "cutwater", "config.json");
+}
+function userTrustedBots(path) {
+  const text = readText(path);
+  if (text === null) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new CutwaterError("VALIDATION", `${path} is not valid JSON: ${error.message}`);
+  }
+  const list = parsed?.trustedBots;
+  if (list === void 0) return [];
+  const problems = botListProblems("trustedBots", list);
+  if (problems.length > 0)
+    throw new CutwaterError("VALIDATION", `${path} is invalid: ${problems.join("; ")}`);
+  return list;
+}
+function loadTrust(root, configPath = userConfigPath()) {
+  const choices = readManifest(root).manifest?.choices;
+  return {
+    bots: /* @__PURE__ */ new Set([...choices?.trustedBots ?? [], ...userTrustedBots(configPath)]),
+    // Per repository only: a reviewer's risk depends on who can open pull requests here.
+    reviewers: new Set(choices?.trustedReviewers ?? [])
+  };
+}
+
+// src/lib/bot.ts
+var API = "https://api.github.com";
+var TIMEOUT_MS = 15e3;
+var REQUIRED_PERMISSIONS = {
+  metadata: "read",
+  contents: "write",
+  issues: "write",
+  pull_requests: "write"
+};
+var OPTIONAL_PERMISSIONS = {
+  checks: { level: "read", for: "reading CI results" },
+  actions: { level: "read", for: "reading CI logs" },
+  workflows: { level: "write", for: "pushing workflow files" },
+  administration: { level: "write", for: "creating a ruleset" },
+  organization_projects: { level: "write", for: "Projects owned by an organization" }
+};
+function botConfigPath() {
+  return join7(dirname2(userConfigPath()), "github-app.json");
+}
+var invalid = (message, fix = "Run `cw bot guide`") => new CutwaterError("VALIDATION", message, void 0, fix);
+function loadBotConfig(path = botConfigPath()) {
+  const text = readText(path);
+  if (text === null) return null;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw invalid(`${path} is not valid JSON`);
+  }
+  const appId = Number(value?.appId);
+  if (!Number.isSafeInteger(appId) || appId <= 0) throw invalid(`${path}: appId must be a number`);
+  if (typeof value?.privateKeyPath !== "string" || value.privateKeyPath === "")
+    throw invalid(`${path}: privateKeyPath must be a path`);
+  const keyPath = value.privateKeyPath.replace(/^~(?=\/|$)/, homedir2());
+  if (!isAbsolute(keyPath))
+    throw invalid(`${path}: privateKeyPath must be absolute or start with ~/`);
+  return { path, appId, privateKeyPath: keyPath };
+}
+function readKey(path) {
+  let mode;
+  try {
+    mode = statSync2(path).mode;
+  } catch {
+    throw invalid(`the private key ${path} does not exist`);
+  }
+  if (process.platform !== "win32" && (mode & 63) !== 0)
+    throw invalid(`other users can read the private key ${path}`, `Run \`chmod 600 ${path}\``);
+  try {
+    return createPrivateKey(readText(path) ?? "");
+  } catch {
+    throw invalid(`${path} is not a private key in PEM format`);
+  }
+}
+function appJwt(appId, key, nowSeconds) {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const claims = { iat: nowSeconds - 60, exp: nowSeconds + 480, iss: String(appId) };
+  const data = `${part({ alg: "RS256", typ: "JWT" })}.${part(claims)}`;
+  return `${data}.${sign("sha256", Buffer.from(data), key).toString("base64url")}`;
+}
+var AppClient = class {
+  jwt;
+  fetchImpl;
+  constructor(config, fetchImpl) {
+    this.jwt = appJwt(config.appId, readKey(config.privateKeyPath), Math.floor(Date.now() / 1e3));
+    this.fetchImpl = fetchImpl;
+  }
+  async call(method, path, body) {
+    let response;
+    try {
+      response = await this.fetchImpl(`${API}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.jwt}`,
+          accept: "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "cutwater"
+        },
+        ...body ? { body: JSON.stringify(body) } : {},
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        redirect: "error"
+      });
+    } catch {
+      throw new CutwaterError("REMOTE", "api.github.com could not be reached");
+    }
+    if (response.status === 404) return null;
+    if (response.status === 401)
+      throw invalid(
+        "GitHub rejected the App's signature",
+        "Check appId, the private key and this computer's clock; `cw bot guide` shows the setup"
+      );
+    if (response.status >= 300)
+      throw new CutwaterError(
+        "REMOTE",
+        `GitHub answered HTTP ${response.status} for ${method} ${path}`
+      );
+    return await response.json();
+  }
+  async installation(repo) {
+    const found = await this.call("GET", `/repos/${repo}/installation`);
+    if (found === null)
+      throw invalid(
+        `the App is not installed on ${repo}`,
+        "Install it on this repository: App settings → Install App"
+      );
+    if (found.suspended_at)
+      throw invalid(
+        "the App's installation is suspended",
+        "Unsuspend it in the installation settings"
+      );
+    return found;
+  }
+  /** A one-hour token that reaches only `repo`, whatever else the App is installed on. */
+  async token(installation, repo) {
+    const answer = await this.call(
+      "POST",
+      `/app/installations/${installation}/access_tokens`,
+      { repositories: [repo.split("/")[1]] }
+    );
+    if (typeof answer?.token !== "string")
+      throw new CutwaterError("REMOTE", "GitHub returned no installation token");
+    return answer.token;
+  }
+};
+var RANK = { read: 1, write: 2, admin: 3 };
+var covers = (granted, needed) => (RANK[granted ?? ""] ?? 0) >= (RANK[needed] ?? 0);
+var realFetch = (url, init) => fetch(url, init);
+async function verifyBot(config, repo, fetchImpl = realFetch) {
+  const client = new AppClient(config, fetchImpl);
+  const installation = await client.installation(repo);
+  await client.token(installation.id, repo);
+  const granted = installation.permissions;
+  return {
+    bot: {
+      slug: installation.app_slug,
+      login: `${installation.app_slug}[bot]`,
+      installationId: installation.id,
+      permissions: Object.fromEntries(
+        Object.entries(granted).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      )
+    },
+    missing: Object.entries(REQUIRED_PERMISSIONS).filter(([name, level]) => !covers(granted[name], level)).map(([name, level]) => `${name}: ${level}`),
+    optionalMissing: Object.entries(OPTIONAL_PERMISSIONS).filter(([name, need]) => !covers(granted[name], need.level)).map(([name, need]) => `${name}: ${need.level} (${need.for})`)
+  };
+}
+async function mintToken(config, repo, fetchImpl = realFetch) {
+  const client = new AppClient(config, fetchImpl);
+  return client.token((await client.installation(repo)).id, repo);
+}
+function botGuide(repo, ownerIsOrg, configPath = botConfigPath()) {
+  const [owner = "", name = ""] = repo.split("/");
+  const query = new URLSearchParams({
+    // App names are global and at most 34 characters.
+    name: `${owner}-bot`.slice(0, 34),
+    description: `Runs CutWater for ${repo}`,
+    url: `https://github.com/${repo}`,
+    public: "false",
+    webhook_active: "false",
+    ...REQUIRED_PERMISSIONS,
+    checks: "read",
+    actions: "read",
+    workflows: "write",
+    ...ownerIsOrg ? { organization_projects: "write" } : {}
+  });
+  const settings = ownerIsOrg ? `https://github.com/organizations/${owner}/settings/apps` : "https://github.com/settings/apps";
+  const dir = dirname2(configPath);
+  const key = join7(dir, "github-app.pem");
+  return `🤖 Set up your own GitHub App bot for ${repo}
+
+An App must be created by you, in the browser. No agent can do steps 1 to 3.
+
+1. Open this link while signed in as ${ownerIsOrg ? `an owner of ${owner}` : owner}. The form is filled in; the name must be unique on GitHub, so change it if it is taken. Then choose "Create GitHub App".
+   ${settings}/new?${query.toString()}
+
+   Required permissions: Metadata read; Contents, Issues and Pull requests read and write.
+   Optional: Checks and Actions read (CI results), Workflows write (pushing workflow files)${ownerIsOrg ? ", organization Projects write (the board)" : ""}.
+   ${ownerIsOrg ? "" : "A Project owned by a personal account cannot be reached by any App.\n   "}Leave the webhook off.
+
+2. On the App's page, note the App ID. Under "Private keys", choose "Generate a private key". The browser downloads a .pem file.
+
+3. Under "Install App", install it on ${owner}. Choose "Only select repositories" and pick only ${name}.
+
+4. Store the key where only you can read it, and tell CutWater where it is. Replace the two values in <>:
+
+   mkdir -p -m 700 '${dir}'
+   mv '<downloaded .pem file>' '${key}'
+   chmod 600 '${key}'
+   printf '{"appId": %s, "privateKeyPath": "%s"}\\n' '<App ID>' '${key}' > '${configPath}'
+
+   Never paste the key into a chat, an issue or a repository.
+
+5. Check it: cw bot verify --record
+
+After that, run gh as the bot with a one-hour token, which is never stored or shown:
+   GH_TOKEN="$(cw bot token)" gh issue list --repo ${repo}
+`;
+}
+
+// src/lib/audit.ts
+import { join as join8 } from "node:path";
 
 // src/lib/project.ts
 var FIELD_SPECS = {
@@ -3096,11 +3395,11 @@ function locate(root, key) {
   const found = findFile(root, [...dirs], name);
   if (found !== null || key !== "prTemplate") return found;
   const dir = ".github/PULL_REQUEST_TEMPLATE";
-  return listDir(join6(root, dir)).some((file) => /\.md$/i.test(file)) ? `${dir}/` : null;
+  return listDir(join8(root, dir)).some((file) => /\.md$/i.test(file)) ? `${dir}/` : null;
 }
 function issueTemplateState(root) {
   const dir = ".github/ISSUE_TEMPLATE";
-  const files = listDir(join6(root, dir)).sort();
+  const files = listDir(join8(root, dir)).sort();
   const config = files.find((file) => /^config\.ya?ml$/i.test(file));
   return {
     forms: files.filter((file) => /\.ya?ml$/i.test(file) && !/^config\.ya?ml$/i.test(file)).map((file) => `${dir}/${file}`),
@@ -3108,7 +3407,7 @@ function issueTemplateState(root) {
   };
 }
 function workflowFiles(root) {
-  return listDir(join6(root, ".github/workflows")).filter((file) => /\.ya?ml$/i.test(file)).sort().map((file) => `.github/workflows/${file}`);
+  return listDir(join8(root, ".github/workflows")).filter((file) => /\.ya?ml$/i.test(file)).sort().map((file) => `.github/workflows/${file}`);
 }
 function dependencyConfig(root) {
   return findFile(root, [".github"], /^dependabot\.ya?ml$/) ?? findFile(root, ["", ".github"], /^renovate\.json5?$/) ?? findFile(root, [""], /^\.renovaterc(\.json5?)?$/);
@@ -3215,8 +3514,41 @@ var FIX = {
   A14: "gh label create --force",
   A15: "ruleset API (gated)",
   A16: "write manifest",
-  A18: "`plan`, then `project ensure` (gated)"
+  A18: "`plan`, then `project ensure` (gated)",
+  A20: "`bot guide`, then `bot verify --record`"
 };
+async function botItem(manifest, repo, verify) {
+  const item = (status2, detail) => ({
+    ...{ id: "A20", title: "Bot identity", status: status2, detail, fix: FIX.A20 ?? "" },
+    found: manifest?.bot?.login ?? null,
+    required: status2 === "pass" || status2 === "fail"
+  });
+  const identity = manifest?.choices.identity;
+  if (identity !== "bot")
+    return item("n/a", identity === "user" ? "the user chose their own account" : "never asked");
+  const recorded = manifest?.bot;
+  if (recorded === void 0) return item("fail", "chosen, but not verified yet");
+  if (repo === null) return item("unknown", "needs a reachable GitHub repository");
+  try {
+    const config = loadBotConfig();
+    if (config === null)
+      return item("unknown", `${recorded.login}: no App settings on this machine`);
+    const report = await verify(config, repo);
+    if (report.bot.login !== recorded.login)
+      return item(
+        "fail",
+        `recorded ${recorded.login}, but the settings are for ${report.bot.login}`
+      );
+    if (report.missing.length > 0) return item("fail", `lacks ${report.missing.join(", ")}`);
+    return item("pass", recorded.login);
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    return item(
+      error.code === "REMOTE" ? "unknown" : "fail",
+      `${recorded.login}: ${error.message}`
+    );
+  }
+}
 async function projectItem(ctx, manifest, repo) {
   const recorded = manifest?.project;
   const item = (status2, detail, found = null) => ({
@@ -3382,6 +3714,9 @@ async function audit(ctx, opts) {
     fix: "scaffold"
   });
   items.push(await projectItem(ctx, manifestRead.manifest, online ? opts.repo : null));
+  items.push(
+    await botItem(manifestRead.manifest, online ? opts.repo : null, opts.verifyBot ?? verifyBot)
+  );
   const requiredItems = items.filter((item) => item.required);
   const passing = (item) => item.status === "pass" || item.status === "org-default" && acceptOrg;
   const passed = requiredItems.filter(passing).length;
@@ -3389,7 +3724,8 @@ async function audit(ctx, opts) {
   if (!remote || passed <= 2) classification = "not-set-up";
   else if (requiredItems.every(passing)) classification = "fully-set-up";
   else classification = "partially-set-up";
-  if (opts.offline) notes.push("Offline mode: remote checks (A1, A14, A15, A18) were not run.");
+  if (opts.offline)
+    notes.push("Offline mode: remote checks (A1, A14, A15, A18, A20) were not run.");
   if (orgDefaultsPending.length > 0) {
     notes.push(
       `Org-level defaults cover ${orgDefaultsPending.join(", ")}; ask the user whether they count, then re-run with --accept-org-defaults.`
@@ -3676,38 +4012,6 @@ function branchName(input) {
   let slug = words.join("-");
   if (slug.length > budget) slug = slug.slice(0, budget).replace(/-+$/, "");
   return `${prefix}-${slug}`;
-}
-
-// src/lib/trust.ts
-import { homedir } from "node:os";
-import { join as join7 } from "node:path";
-var NO_TRUST = { bots: /* @__PURE__ */ new Set(), reviewers: /* @__PURE__ */ new Set() };
-function userConfigPath(env = process.env) {
-  return join7(env.XDG_CONFIG_HOME || join7(homedir(), ".config"), "cutwater", "config.json");
-}
-function userTrustedBots(path) {
-  const text = readText(path);
-  if (text === null) return [];
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    throw new CutwaterError("VALIDATION", `${path} is not valid JSON: ${error.message}`);
-  }
-  const list = parsed?.trustedBots;
-  if (list === void 0) return [];
-  const problems = botListProblems("trustedBots", list);
-  if (problems.length > 0)
-    throw new CutwaterError("VALIDATION", `${path} is invalid: ${problems.join("; ")}`);
-  return list;
-}
-function loadTrust(root, configPath = userConfigPath()) {
-  const choices = readManifest(root).manifest?.choices;
-  return {
-    bots: /* @__PURE__ */ new Set([...choices?.trustedBots ?? [], ...userTrustedBots(configPath)]),
-    // Per repository only: a reviewer's risk depends on who can open pull requests here.
-    reviewers: new Set(choices?.trustedReviewers ?? [])
-  };
 }
 
 // src/lib/read.ts
@@ -4248,7 +4552,7 @@ function formatBoard(board) {
 // src/lib/issue.ts
 var PRIORITIES = ["p0", "p1", "p2", "p3"];
 var ISSUE_STATUSES = ["in-progress", "blocked", "none"];
-var invalid = (message, fix) => new CutwaterError("VALIDATION", message, void 0, fix);
+var invalid2 = (message, fix) => new CutwaterError("VALIDATION", message, void 0, fix);
 async function openMilestones(ctx, repo) {
   const rows = await ghJson(ctx, [
     "api",
@@ -4265,14 +4569,14 @@ function pickMilestone(open, wanted, notes) {
   if (wanted !== null) {
     const found = open.find((m) => m.title === wanted || String(m.number) === wanted);
     if (!found)
-      throw invalid(
+      throw invalid2(
         `No open milestone "${wanted}".`,
         open.length === 0 ? "Create it first, or drop --milestone." : `Use one of: ${list}.`
       );
     return found;
   }
   if (open.length > 1)
-    throw invalid(
+    throw invalid2(
       `${open.length} milestones are open, so --milestone is required.`,
       `Pass --milestone with one of: ${list}.`
     );
@@ -4285,17 +4589,17 @@ function pickMilestone(open, wanted, notes) {
 async function prepareIssue(ctx, repo, request) {
   const { type, priority } = request;
   if (type === null || !COMMIT_TYPES.includes(type))
-    throw invalid(
+    throw invalid2(
       type === null ? "--type is required." : `Unknown type "${type}".`,
       `Pass --type with one of: ${COMMIT_TYPES.join(", ")}.`
     );
   if (priority === null || !PRIORITIES.includes(priority))
-    throw invalid(
+    throw invalid2(
       priority === null ? "--priority is required." : `Unknown priority "${priority}".`,
       "Pass --priority p0|p1|p2|p3 (p0 is the most urgent); ask the user if unsure."
     );
   if (!ISSUE_STATUSES.includes(request.status))
-    throw invalid(
+    throw invalid2(
       `Unknown status "${request.status}".`,
       `Pass --status with one of: ${ISSUE_STATUSES.join(", ")}.`
     );
@@ -4305,12 +4609,12 @@ async function prepareIssue(ctx, repo, request) {
     trackerKey: request.trackerKey ?? null
   });
   if (!lint.valid)
-    throw invalid(
+    throw invalid2(
       `The title breaks the convention: ${lint.errors.map((e) => e.message).join(" ")}`,
       "Use `<gitmoji> <type>(<scope>): <summary>`; check it with `lint-title`."
     );
   if (request.body.trim() === "")
-    throw invalid("The body is empty.", "Build it with `body issue --type T --data FILE`.");
+    throw invalid2("The body is empty.", "Build it with `body issue --type T --data FILE`.");
   const secrets = scanSecrets(`${request.title}
 ${request.body}`);
   if (secrets.length > 0)
@@ -4328,7 +4632,7 @@ ${request.body}`);
     if (name !== null) return name;
     const family = base.split(":")[0] ?? "";
     const known = names.filter((n) => n.includes(`${family}: `));
-    throw invalid(
+    throw invalid2(
       `The repository has no label "${base}".`,
       family === "area" || family === "kind" ? known.length > 0 ? `Use one of: ${known.join(", ")}; or ask the user before adding a label.` : `No "${family}:" labels exist; drop --${family}, or ask the user before adding one.` : "Run `labels sync` to restore the standard labels."
     );
@@ -4587,7 +4891,7 @@ import {
   writeSync as writeSync2
 } from "node:fs";
 import { hostname } from "node:os";
-import { dirname as dirname2, isAbsolute, join as join8, resolve } from "node:path";
+import { dirname as dirname3, isAbsolute as isAbsolute2, join as join9, resolve } from "node:path";
 var MAX_PAGES = 50;
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 var MARKER = /<!-- cutwater:issue-intent:v1 repo=([A-Za-z0-9-]+\/[A-Za-z0-9._-]+) id=([0-9a-f-]{36}) request=sha256:([0-9a-f]{64}) -->/g;
@@ -4653,9 +4957,9 @@ async function journalDir(ctx) {
       void 0,
       "Run it inside the repository's clone."
     );
-  return join8(isAbsolute(dir) ? dir : resolve(ctx.cwd, dir), "cutwater", "operations", "v1");
+  return join9(isAbsolute2(dir) ? dir : resolve(ctx.cwd, dir), "cutwater", "operations", "v1");
 }
-var fileFor = (dir, repo, id) => join8(dir, `${createHash2("sha256").update(`${repo.toLowerCase()}\0${id}`).digest("hex")}.json`);
+var fileFor = (dir, repo, id) => join9(dir, `${createHash2("sha256").update(`${repo.toLowerCase()}\0${id}`).digest("hex")}.json`);
 function parseRecord(text, path) {
   const broken = (why) => new CutwaterError(
     "CONFLICT",
@@ -4687,7 +4991,7 @@ function listIntents(dir, repo) {
   } catch {
     return [];
   }
-  return names.filter((name) => name.endsWith(".json")).map((name) => parseRecord(readFileSync2(join8(dir, name), "utf8"), join8(dir, name))).filter((record) => sameRepo(record.repo, repo));
+  return names.filter((name) => name.endsWith(".json")).map((name) => parseRecord(readFileSync2(join9(dir, name), "utf8"), join9(dir, name))).filter((record) => sameRepo(record.repo, repo));
 }
 function save(dir, record) {
   writeTextDurable(
@@ -4705,7 +5009,7 @@ function alive(pid) {
   }
 }
 async function withLock(path, what, work) {
-  mkdirSync2(dirname2(path), { recursive: true, mode: 448 });
+  mkdirSync2(dirname3(path), { recursive: true, mode: 448 });
   const mine = JSON.stringify({ pid: process.pid, host: hostname() });
   const busy = (who) => new CutwaterError(
     "CONFLICT",
@@ -4942,7 +5246,7 @@ async function ensureRequest(ctx, dir, repo, issue, opts) {
   const run3 = () => ensureIntent(ctx, dir, intentForRequest(dir, repo, issue, opts), opts);
   if (ctx.dryRun || opts.key !== null || opts.forceNew) return run3();
   const { contentSha256 } = newIntent(repo, issue, null);
-  return withLock(join8(dir, `${contentSha256}.request.lock`), "This request", run3);
+  return withLock(join9(dir, `${contentSha256}.request.lock`), "This request", run3);
 }
 async function abandonIntent(dir, record) {
   if (record.phase === "CONFIRMED")
@@ -4951,7 +5255,7 @@ async function abandonIntent(dir, record) {
 }
 
 // src/lib/plan.ts
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 
 // src/lib/diff.ts
 var MAX_LCS_LINES = 5e3;
@@ -5166,7 +5470,7 @@ function fileSpecs(answers, root) {
       satisfiedBy: () => {
         const found = coderabbitConfig(root);
         if (found !== null && found !== ".coderabbit.yaml") return found;
-        return readText(join9(root, ".coderabbit.config.ts")) === null ? null : ".coderabbit.config.ts";
+        return readText(join10(root, ".coderabbit.config.ts")) === null ? null : ".coderabbit.config.ts";
       }
     });
   }
@@ -5216,7 +5520,7 @@ function computePlan(input) {
     const eol = eolFor(root, spec.path);
     const content = withEol(ensureTrailingNewline(spec.render(vars)), eol);
     const newSha256 = sha256(content);
-    const current = readText(join9(root, spec.path));
+    const current = readText(join10(root, spec.path));
     const currentSha = current === null ? null : sha256(current);
     const base = {
       id,
@@ -5420,6 +5724,7 @@ var BOOLEANS = /* @__PURE__ */ new Set([
   "include-untrusted",
   "force-new",
   "label-changed",
+  "record",
   "json",
   "dry-run",
   "offline",
@@ -5436,7 +5741,7 @@ Setup (Phase 0)
   preflight [--needs project|read:project]
                                     git, gh auth, login, repository, token scopes
   audit [--offline] [--accept-org-defaults]
-                                    check items A1-A18 and classify the repository
+                                    check items A1-A20 and classify the repository
   defaults [--out answers.json]     interview defaults detected from the repository
   plan --answers FILE [--out FILE]  render templates and compare with disk (read-only)
   apply --plan FILE [--yes ID,ID | --yes-file FILE | --yes none] [--dry-run]
@@ -5445,6 +5750,9 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  bot guide                         steps to create your own GitHub App bot
+  bot verify [--record]             check that the bot works for this repository
+  bot token                         print a one-hour token, only for use in "$(…)"
   labels sync [--emoji] [--dry-run] create or update the standard labels
   ruleset status | ruleset ensure [--yes ruleset] [--dry-run]
   manifest validate | manifest write --answers FILE [--dry-run]
@@ -5627,6 +5935,7 @@ async function cmdDefaults(env) {
   const trust = loadTrust(env.root);
   const bots = info !== null && repo ? await reviewBots(env.ctx, repo) : [];
   const result = defaultAnswers({
+    ...readManifest(env.root).manifest?.choices.identity === void 0 ? { botConfigured: readText(botConfigPath()) !== null } : {},
     reviewBots: bots.filter((bot) => !trust.bots.has(bot) && !trust.reviewers.has(bot)),
     linkedProjects: linked,
     projectScopeMissing,
@@ -5784,6 +6093,69 @@ $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
 }
+async function cmdBot(env, sub) {
+  if (sub === void 0 || !["guide", "verify", "token"].includes(sub))
+    throw new CutwaterError("USAGE", "Usage: bot guide | bot verify [--record] | bot token");
+  const { repo } = await pinned(env, { requireRepo: true });
+  if (sub === "guide") {
+    await requireAuth(env);
+    const { owner } = await ghJson(env.ctx, ["api", `repos/${repo}`]);
+    const guide = botGuide(repo, owner.type === "Organization");
+    print(env.out, { guide }, () => guide.trimEnd());
+    return EXIT.OK;
+  }
+  const config = loadBotConfig();
+  if (config === null)
+    throw new CutwaterError(
+      "VALIDATION",
+      `No GitHub App settings at ${botConfigPath()}`,
+      void 0,
+      "Run `cw bot guide` and follow its steps"
+    );
+  if (sub === "token") {
+    if (process.stdout.isTTY)
+      throw new CutwaterError(
+        "USAGE",
+        "The token would be shown on the screen.",
+        void 0,
+        'Use it in a command: GH_TOKEN="$(cw bot token)" gh …'
+      );
+    process.stdout.write(await mintToken(config, repo));
+    return EXIT.OK;
+  }
+  const report = await verifyBot(config, repo);
+  let recorded = false;
+  if (boolFlag(env.args, "record")) {
+    if (report.missing.length > 0)
+      throw new CutwaterError(
+        "VALIDATION",
+        `${report.bot.login} lacks ${report.missing.join(", ")}`,
+        void 0,
+        "Add them in the App's settings, accept them in the installation, and run this again"
+      );
+    const { manifest } = readManifest(env.root);
+    if (manifest === null)
+      throw new CutwaterError(
+        "USAGE",
+        "There is no valid manifest to record the bot in; run setup first"
+      );
+    const next = withBot(manifest, report.bot, now());
+    recorded = next !== manifest;
+    if (recorded) writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next));
+  }
+  print(
+    env.out,
+    { ...report, recorded },
+    () => [
+      `${report.missing.length === 0 ? "✅" : "❌"} ${report.bot.login} can sign in to ${repo} (installation ${report.bot.installationId})`,
+      `   Granted: ${Object.entries(report.bot.permissions).map(([name, level]) => `${name}: ${level}`).join(", ")}`,
+      ...report.missing.length > 0 ? [`   Missing: ${report.missing.join(", ")}`] : [],
+      ...report.optionalMissing.map((line) => `   Optional, not granted: ${line}`),
+      ...recorded ? ["   Recorded in the manifest"] : []
+    ].join("\n")
+  );
+  return report.missing.length === 0 ? EXIT.OK : EXIT.AUTH;
+}
 async function cmdProjectSync(env) {
   const issue = intFlag(env.args, "issue");
   const pr = intFlag(env.args, "pr");
@@ -5878,7 +6250,7 @@ async function cmdProject(env, sub) {
     });
     written = next.changed ? "written" : "unchanged";
     if (next.changed)
-      writeTextAtomic(join10(env.root, MANIFEST_PATH), serializeManifest(next.manifest));
+      writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next.manifest));
   }
   const error = result.error?.toJSON() ?? null;
   print(env.out, { ...result, error, manifest: written }, () => humanProject(result, written));
@@ -6186,7 +6558,7 @@ async function cmdSeed(env, repo) {
       updatedAt: now(),
       choices: { ...manifest.choices, project: { ...choice, seeded: true } }
     };
-    writeTextAtomic(join10(env.root, MANIFEST_PATH), serializeManifest(next));
+    writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next));
   }
   const last = results.at(-1)?.outcome;
   const setupIssue = results.find((r) => r.key === SETUP_KEY)?.outcome.issue?.number ?? null;
@@ -6312,6 +6684,8 @@ async function run2(argv) {
       return cmdRuleset(env, sub);
     case "project":
       return cmdProject(env, sub);
+    case "bot":
+      return cmdBot(env, sub);
     case "manifest":
       return cmdManifest(env, sub);
     case "lint-commit":
