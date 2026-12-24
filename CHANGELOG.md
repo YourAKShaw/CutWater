@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- `cw issue create` is the one way to create issues. It refuses a missing type or priority, an ambiguous milestone, an unknown label, a title that breaks the convention, or a secret, and `cw status` lists open issues with missing metadata ([#42](https://github.com/YourAKShaw/CutWater/issues/42)).
 - A repository can opt in to showing named review bots in `cw read` with `trustedReviewers` (empty by default, bot logins only). The interview asks only when a review bot has commented ([#51](https://github.com/YourAKShaw/CutWater/issues/51)).
 - `cw read` shows text by the maintainer's own bots without `--include-untrusted` when they are listed by exact login in `trustedBots` (manifest or `~/.config/cutwater/config.json`). The text stays fenced and scanned ([#36](https://github.com/YourAKShaw/CutWater/issues/36)).
 - The task loop opens every PR as a draft, marks it ready only on green CI, and returns it to draft before pushing requested changes, so auto-review bots run once per round ([#68](https://github.com/YourAKShaw/CutWater/issues/68)).

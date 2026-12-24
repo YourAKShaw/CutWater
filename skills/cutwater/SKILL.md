@@ -50,9 +50,10 @@ Run the bundled helper; never read its source. `scripts/` is inside this skill's
 | `cw lint-commit --file <msg> --issue <n>` | Validate a commit message before committing |
 | `cw lint-title --title "<title>" [--tracker <t>] [--label "type: <t>"]` | Validate an issue title before creating or editing the issue |
 | `cw body issue --type <t> --data <json> --out <md>` / `cw body pr --data <json> --out <md>` | Build bodies (secret-scanned) |
+| `cw issue create --type <t> --priority p0…p3 --title … --body-file …` | The only way to create an issue: refuses a missing type, priority or ambiguous milestone |
 | `cw read issue <n>` / `cw read pr <n>` / `cw read run <id>` / `cw read merged` | The only way to read GitHub text: fenced, injection-scanned; non-collaborator text withheld until the user says yes (`--include-untrusted`) |
 | `cw react --issue <n> --content eyes\|rocket` | Best-effort reaction |
-| `cw status` | Your open issues, PRs with check state, and branches without a PR; titles cleaned and scanned |
+| `cw status` | Your open issues, PRs with check state, and branches without a PR; open issues missing metadata; titles cleaned and scanned |
 | `cw wiki-check` | Detect whether the wiki can be cloned |
 
 **Exit codes:** 0 ok · 1 usage or validation error · 2 needs confirmation · 3 auth or scope problem · 4 conflict (re-run `plan`) · 5 remote error. Each error prints a one-line fix.
@@ -95,7 +96,7 @@ Always run this first, unless the user explicitly says to skip setup. Run `cw au
 Copy this checklist into your working notes for each task. Full rules and body schemas: [task-lifecycle.md](references/task-lifecycle.md).
 
 ```text
-[ ] 1. Issue: classify type → cw lint-title → fill body skeleton → cw body issue → gh issue create (labels, --assignee @me) → cw react eyes
+[ ] 1. Issue: classify type and priority → fill body skeleton → cw body issue → cw issue create → cw react eyes
 [ ] 2. Branch: fetch, switch to default, pull --ff-only → cw branch-name → git switch -c
 [ ] 3. Work: small commits; cw lint-commit --issue N before each; reference #N
 [ ] 4. Scope change? Classify it (below) and record it on the issue before continuing
