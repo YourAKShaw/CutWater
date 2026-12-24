@@ -41,6 +41,42 @@ export function newRepo(overrides = {}) {
   };
 }
 
+/** Numeric ids of the accounts in the merge-guard tests. */
+const accountId = (state, login) => state.users?.[login]?.id ?? 1;
+const isAdmin = (state) => state.admin !== false;
+
+function bypassMode(state, ruleset, login) {
+  const actor = (ruleset.bypass_actors ?? []).find(
+    (a) => a.actor_type === "User" && a.actor_id === accountId(state, login),
+  );
+  return actor === undefined ? "never" : (actor.bypass_mode ?? "always");
+}
+
+/** What GitHub shows the current account: bypass_actors only to those who can edit. */
+function viewRuleset(state, ruleset) {
+  const { bypass_actors, ...rest } = ruleset;
+  const mode = bypassMode(state, ruleset, state.login);
+  return {
+    ...rest,
+    current_user_can_bypass: mode === "pull_request" ? "pull_requests_only" : mode,
+    ...(isAdmin(state) ? { bypass_actors: bypass_actors ?? [] } : {}),
+  };
+}
+
+/** GitHub's decision on an update of the default branch, by merge or by direct push. */
+export function tryUpdateDefaultBranch(state, repoName, login, { viaPullRequest }) {
+  for (const ruleset of state.repos[repoName].rulesets) {
+    if (ruleset.enforcement !== "active") continue;
+    const mode = bypassMode(state, ruleset, login);
+    if (mode === "always" || (mode === "pull_request" && viaPullRequest)) continue;
+    const types = ruleset.rules.map((rule) => rule.type);
+    if (types.includes("update")) return { allowed: false, by: ruleset.name };
+    if (types.includes("pull_request") && !viaPullRequest)
+      return { allowed: false, by: ruleset.name };
+  }
+  return { allowed: true, by: null };
+}
+
 const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const fail = (stderr, code = 1) => ({ code, stdout: "", stderr: `${stderr}\n` });
 const json = (value) => ok(`${JSON.stringify(value)}\n`);
@@ -200,6 +236,11 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
       if (state.appToken) return fail("gh: Resource not accessible by integration (HTTP 403)");
       return json({ login: state.login });
     }
+    const profile = /^users\/([^/]+)$/.exec(path ?? "");
+    if (profile) {
+      const user = state.users?.[profile[1]];
+      return user ? json({ login: profile[1], ...user }) : fail("HTTP 404: Not Found");
+    }
     const dotGithub = /^repos\/([^/]+)\/\.github(?:\/contents\/(.+))?$/.exec(path);
     if (dotGithub) {
       const files = state.orgDotGithub[dotGithub[1]];
@@ -223,20 +264,31 @@ export function handle(state, args, { input = "", cwd = process.cwd(), lossAppli
           enforcement,
         })),
       );
+    if (/^rules\/branches\/[^/]+$/.test(rest) && method === "GET")
+      return json(
+        repo.rulesets
+          .filter((r) => r.enforcement === "active")
+          .flatMap((r) => r.rules.map((rule) => ({ ...rule, ruleset_id: r.id }))),
+      );
+    if (rest.startsWith("rulesets") && method !== "GET" && !isAdmin(state))
+      return fail("gh: Resource not accessible by integration (HTTP 403)");
     if (rest === "rulesets" && method === "POST") {
-      const body = JSON.parse(input);
-      const ruleset = { ...body, id: state.nextId++ };
+      const id = state.nextId++;
+      const ruleset = { ...JSON.parse(input), id, updated_at: `t${id}` };
       repo.rulesets.push(ruleset);
-      return json(ruleset);
+      return json(viewRuleset(state, ruleset));
     }
     const one = /^rulesets\/(\d+)$/.exec(rest);
     if (one) {
       const ruleset = repo.rulesets.find((r) => r.id === Number(one[1]));
       if (!ruleset) return fail("HTTP 404: Not Found");
-      if (method === "GET") return json(ruleset);
+      if (method === "GET") return json(viewRuleset(state, ruleset));
       if (method === "PUT") {
-        Object.assign(ruleset, JSON.parse(input), { id: ruleset.id });
-        return json(ruleset);
+        Object.assign(ruleset, JSON.parse(input), {
+          id: ruleset.id,
+          updated_at: `t${state.nextId++}`,
+        });
+        return json(viewRuleset(state, ruleset));
       }
     }
     if (method === "GET" && /^pulls\/comments(\?.*)?$/.test(rest))

@@ -721,7 +721,7 @@ function assertAllowed(cmd, args, pinnedRepo, scope = {}) {
       throw forbidden("cutwater never merges pull requests");
     }
     if (method === "GET") {
-      if (path === "user") return;
+      if (path === "user" || /^users\/[A-Za-z0-9-]+$/.test(path)) return;
       assertPinnedApiPath(path, pinnedRepo, true);
       return;
     }
@@ -889,18 +889,21 @@ async function accountFor(ctx, args) {
     return { identity: "bot", env: { GH_TOKEN: await session.token() } };
   if (!session.announced.has(action)) {
     session.announced.add(action);
-    const who = await ctx.runner("gh", ["api", "user"], { cwd: ctx.cwd, env: AS_USER });
-    if (who.code !== 0)
+    const login = await storedLogin(ctx);
+    if (login === null)
       throw new CutwaterError(
         "AUTH",
         `bots can't ${resolution.reason}, and you are not signed in to gh`,
         void 0,
         "Run `gh auth login` with your own account"
       );
-    const { login } = JSON.parse(who.stdout);
     session.announce(fallbackLine(login, resolution));
   }
   return { identity: "user", env: AS_USER };
+}
+async function storedLogin(ctx) {
+  const who = await ctx.runner("gh", ["api", "user"], { cwd: ctx.cwd, env: AS_USER });
+  return who.code === 0 ? JSON.parse(who.stdout).login : null;
 }
 async function run(ctx, cmd, args, opts = {}) {
   assertAllowed(cmd, args, ctx.repo, {
@@ -1702,12 +1705,31 @@ var VERSION = "0.1.0";
 var SCHEMA_VERSIONS = [1, 2];
 var MANIFEST_PATH = ".github/cutwater.json";
 var MANIFEST_SCHEMA_URL = "https://raw.githubusercontent.com/YourAKShaw/CutWater/main/skills/cutwater/assets/manifest.schema.json";
+var GUARD_RULESET_NAME = "cutwater-human-merge-guard";
 var RULESET_NAME = "cutwater-default-branch";
 
 // src/lib/manifest.ts
 var PROJECT_ITEMS = ["issues", "issues+prs"];
 var STATUS_OPTIONS = ["todo", "inProgress", "inReview", "blocked", "done"];
 var PRIORITY_OPTIONS = ["p0", "p1", "p2", "p3"];
+function mergeGuardProblems(value) {
+  if (!isObject(value)) return ["mergeGuard must be an object"];
+  const errors = [];
+  const known = ["human", "agent", "rulesetId", "branch", "updatedAt", "denial"];
+  for (const key of Object.keys(value))
+    if (!known.includes(key)) errors.push(`unknown mergeGuard property "${key}"`);
+  const { human, denial } = value;
+  if (!isObject(human) || typeof human.login !== "string" || !Number.isSafeInteger(human.id))
+    errors.push("mergeGuard.human must have a login and an integer id");
+  for (const key of ["agent", "branch", "updatedAt"])
+    if (typeof value[key] !== "string" || value[key] === "")
+      errors.push(`mergeGuard.${key} must be a non-empty string`);
+  if (!Number.isSafeInteger(value.rulesetId))
+    errors.push("mergeGuard.rulesetId must be an integer");
+  if (denial !== void 0 && (!isObject(denial) || typeof denial.evidence !== "string" || !denial.evidence.startsWith("https://github.com/") || typeof denial.recordedAt !== "string"))
+    errors.push("mergeGuard.denial must have a github.com evidence link and recordedAt");
+  return errors;
+}
 function botProblems(value) {
   if (!isObject(value)) return ["bot must be an object"];
   const errors = [];
@@ -1774,7 +1796,8 @@ function validateManifest(value) {
     "choices",
     "applied",
     "project",
-    "bot"
+    "bot",
+    "mergeGuard"
   ]);
   for (const key of Object.keys(value))
     if (!allowed.has(key)) errors.push(`unknown property "${key}"`);
@@ -1829,6 +1852,10 @@ function validateManifest(value) {
     errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
     if ("identity" in choices && !["bot", "user"].includes(String(choices.identity)))
       errors.push("choices.identity must be bot or user");
+    if ("mergeGuard" in value) {
+      if (!v2) errors.push("mergeGuard needs schemaVersion 2");
+      errors.push(...mergeGuardProblems(value.mergeGuard));
+    }
     if ("bot" in value) {
       if (!v2) errors.push("bot needs schemaVersion 2");
       if (choices.identity !== "bot") errors.push("bot needs choices.identity bot");
@@ -2039,15 +2066,14 @@ function buildManifest(input) {
       rulesetId: input.previous?.applied.rulesetId ?? null
     },
     ...project ? { project } : {},
-    ...bot ? { bot } : {}
+    ...bot ? { bot } : {},
+    ...input.previous?.mergeGuard ? { mergeGuard: input.previous.mergeGuard } : {}
   };
   const changed = input.previous === null || serializeManifest({ ...next, updatedAt: "" }) !== serializeManifest({ ...input.previous, updatedAt: "" });
   if (changed) next.updatedAt = input.now;
   return { manifest: next, changed };
 }
-function withBot(manifest, bot, now2) {
-  if (manifest.choices.identity === "bot" && JSON.stringify(manifest.bot) === JSON.stringify(bot))
-    return manifest;
+function asV2(manifest, now2) {
   const choices = { ...manifest.choices };
   delete choices.projectsBoard;
   const project = migrateProjectChoice(manifest.choices);
@@ -2055,13 +2081,21 @@ function withBot(manifest, bot, now2) {
     ...manifest,
     schemaVersion: 2,
     updatedAt: now2,
-    choices: {
-      ...choices,
-      ...project ? { project } : {},
-      identity: "bot"
-    },
-    bot
+    choices: { ...choices, ...project ? { project } : {} }
   };
+}
+function withBot(manifest, bot, now2) {
+  if (manifest.choices.identity === "bot" && JSON.stringify(manifest.bot) === JSON.stringify(bot))
+    return manifest;
+  const next = asV2(manifest, now2);
+  return { ...next, choices: { ...next.choices, identity: "bot" }, bot };
+}
+function withGuard(manifest, guard, now2) {
+  const { denial, ...old } = manifest.mergeGuard ?? {};
+  const { denial: given, ...facts } = guard;
+  const kept = given ?? (JSON.stringify(old) === JSON.stringify(facts) ? denial : void 0);
+  const mergeGuard = { ...facts, ...kept ? { denial: kept } : {} };
+  return JSON.stringify(manifest.mergeGuard) === JSON.stringify(mergeGuard) ? manifest : { ...asV2(manifest, now2), mergeGuard };
 }
 function serializeManifest(manifest) {
   return `${JSON.stringify(manifest, null, 2)}
@@ -2595,6 +2629,170 @@ function intFlag(args, name) {
   if (value === null) return null;
   if (!/^\d+$/.test(value)) throw new CutwaterError("USAGE", `--${name} must be a whole number`);
   return Number(value);
+}
+
+// src/lib/mergeguard.ts
+function desiredGuard(human) {
+  const template = JSON.parse(readAsset("rulesets/human-merge-guard.json"));
+  return {
+    ...template,
+    bypass_actors: [{ actor_type: "User", actor_id: human.id, bypass_mode: "pull_request" }]
+  };
+}
+function guardDiff(current, desired) {
+  const diff = [];
+  const compare = (what, now2, want) => {
+    const [a, b] = [JSON.stringify(now2), JSON.stringify(want)];
+    if (a !== b) diff.push(`${what}: ${a ?? "nothing"} → ${b ?? "nothing"}`);
+  };
+  const refs = (set) => ({
+    include: [...set.conditions?.ref_name?.include ?? []].sort(),
+    exclude: [...set.conditions?.ref_name?.exclude ?? []].sort()
+  });
+  const rules = (set) => (set.rules ?? []).map((rule) => ({
+    type: rule.type,
+    fetchAndMerge: rule.parameters?.update_allows_fetch_and_merge === true
+  })).sort((a, b) => a.type.localeCompare(b.type));
+  const actors = (list) => list.map(
+    (actor) => `${actor.actor_type} ${actor.actor_id ?? ""} (${actor.bypass_mode ?? "always"})`
+  ).sort();
+  compare("enforcement", current.enforcement, desired.enforcement);
+  compare("target", current.target, desired.target);
+  compare("branches", refs(current), refs(desired));
+  compare("rules", rules(current), rules(desired));
+  if (current.bypass_actors !== void 0)
+    compare("bypass", actors(current.bypass_actors), actors(desired.bypass_actors ?? []));
+  return diff;
+}
+async function readGuard(ctx, repo) {
+  const list = await ghJson(ctx, ["api", `repos/${repo}/rulesets`]);
+  const found = list.filter((ruleset) => ruleset.name === GUARD_RULESET_NAME);
+  if (found.length > 1)
+    throw new CutwaterError(
+      "CONFLICT",
+      `${found.length} rulesets are named ${GUARD_RULESET_NAME}`,
+      void 0,
+      "Ask the maintainer to delete the extra ones in Settings → Rules"
+    );
+  const id = found[0]?.id;
+  return id === void 0 ? null : ghJson(ctx, ["api", `repos/${repo}/rulesets/${id}`]);
+}
+var same = (a, b) => a.toLowerCase() === b.toLowerCase();
+async function planGuard(ctx, repo, opts) {
+  if (same(opts.human, opts.agent))
+    throw new CutwaterError(
+      "VALIDATION",
+      `The agent and the person are both ${opts.agent}, so GitHub cannot tell them apart`,
+      void 0,
+      "Set up a separate bot first (`cw bot guide`). Another token of the same account does not help"
+    );
+  const account = await ghJson(ctx, [
+    ...["api", `users/${opts.human}`]
+  ]);
+  if (account.type !== "User" || !Number.isSafeInteger(account.id))
+    throw new CutwaterError("VALIDATION", `${opts.human} is not a person's account`);
+  const human = { login: account.login, id: account.id };
+  const desired = desiredGuard(human);
+  const current = await readGuard(ctx, repo);
+  const effective = await ghJson(ctx, [
+    ...["api", `repos/${repo}/rules/branches/${encodeURIComponent(opts.branch)}`]
+  ]);
+  const others = effective.filter((rule) => rule.ruleset_id !== current?.id);
+  if (others.some((rule) => rule.type === "update"))
+    throw new CutwaterError(
+      "CONFLICT",
+      `Another ruleset already restricts updates of ${opts.branch}; adding this one could lock everybody out`,
+      void 0,
+      "Review the existing ruleset with the maintainer first"
+    );
+  const diff = current === null ? [] : guardDiff(current, desired);
+  const notes = [
+    `After this, only ${human.login} can change ${opts.branch}, and only by merging a pull request. Every other account is refused: other maintainers, deploy bots, GitHub Actions and Dependabot auto-merge.`,
+    `To undo it, ${human.login} deletes "${GUARD_RULESET_NAME}" in Settings → Rules → Rulesets.`
+  ];
+  if (!others.some((rule) => rule.type === "pull_request"))
+    notes.push("No ruleset requires a pull request here yet; `cw ruleset ensure` adds that.");
+  return {
+    ...{ human, agent: opts.agent, branch: opts.branch, desired, current, diff, notes },
+    action: current === null ? "create" : diff.length > 0 ? "update" : "none",
+    otherRules: [...new Set(others.map((rule) => rule.type))].sort()
+  };
+}
+async function ensureGuard(ctx, repo, plan) {
+  if (plan.action !== "none") {
+    const path = `repos/${repo}/rulesets${plan.current ? `/${plan.current.id}` : ""}`;
+    await gh(ctx, ["api", "--method", plan.current ? "PUT" : "POST", path, "--input", "-"], {
+      input: JSON.stringify(plan.desired),
+      // A create whose answer was lost may have landed: look by name before sending again.
+      ...plan.current ? {} : {
+        reconcile: async () => {
+          const landed = await readGuard(ctx, repo);
+          return landed && { code: 0, stdout: JSON.stringify(landed), stderr: "" };
+        }
+      }
+    });
+    if (ctx.dryRun) return null;
+  }
+  const live = await readGuard(ctx, repo);
+  const diff = live === null ? ["the ruleset is missing"] : guardDiff(live, plan.desired);
+  if (live === null || diff.length > 0)
+    throw new CutwaterError(
+      "REMOTE",
+      `GitHub did not keep the guard as requested: ${diff.join("; ")}`,
+      void 0,
+      "Nothing was recorded. Check the ruleset in Settings → Rules"
+    );
+  return live;
+}
+function judgeGuard(recorded, viewer, live, stored) {
+  const answer = (state, ...reasons) => ({ state, reasons, viewer });
+  if (live === null) return answer("drifted", "the ruleset no longer exists");
+  const drift2 = guardDiff(live, desiredGuard(recorded.human));
+  if (live.id !== recorded.rulesetId) drift2.push("it is another ruleset than the recorded one");
+  if (live.updated_at !== recorded.updatedAt) drift2.push("it was edited after it was verified");
+  if (drift2.length > 0) return answer("drifted", ...drift2);
+  if (same(viewer, recorded.human.login))
+    return answer(
+      "advisory",
+      `this session is signed in as ${viewer}, the person who may merge; GitHub cannot stop it`
+    );
+  if (!same(viewer, recorded.agent))
+    return answer(
+      "unknown",
+      `run this as ${recorded.agent}; ${viewer} proves nothing about the agent`
+    );
+  if (live.current_user_can_bypass === void 0)
+    return answer("unknown", "GitHub did not say whether the agent can bypass the guard");
+  const gaps = [];
+  if (live.current_user_can_bypass !== "never")
+    gaps.push(`the agent can bypass the guard (${live.current_user_can_bypass})`);
+  if (live.bypass_actors !== void 0)
+    gaps.push(
+      "the agent can edit rulesets, so it could remove the guard; take away its Administration permission"
+    );
+  if (stored !== null && same(stored, recorded.human.login))
+    gaps.push(
+      `gh on this machine is also signed in as ${stored}, so the agent could act as the person who may merge`
+    );
+  if (recorded.denial === void 0)
+    gaps.push("no refused merge has been recorded yet; see the security reference, Merge guard");
+  return gaps.length > 0 ? answer("advisory", ...gaps) : answer("enforced", `GitHub refuses default-branch updates by ${viewer}`);
+}
+async function guardStatus(ctx, repo, manifest) {
+  const recorded = manifest?.mergeGuard;
+  if (recorded === void 0) return null;
+  try {
+    const viewer = await viewerLogin(ctx);
+    return judgeGuard(recorded, viewer, await readGuard(ctx, repo), await storedLogin(ctx));
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    const unsupported = /upgrade to github/i.test(JSON.stringify(error.details ?? ""));
+    return {
+      state: unsupported ? "unavailable" : "unknown",
+      reasons: [error.message],
+      viewer: null
+    };
+  }
 }
 
 // src/lib/bot.ts
@@ -3389,7 +3587,9 @@ async function findRuleset(ctx, repo) {
       error: `cannot read rulesets (${(result.stderr.trim().split("\n")[0] ?? "").slice(0, 120)})`
     };
   }
-  const list = JSON.parse(result.stdout);
+  const list = JSON.parse(result.stdout).filter(
+    (ruleset) => ruleset.name !== GUARD_RULESET_NAME
+  );
   const named = list.find((ruleset) => ruleset.name === RULESET_NAME);
   if (named) return { ruleset: named, error: null };
   for (const candidate of list.filter(
@@ -3602,8 +3802,22 @@ var FIX = {
   A15: "ruleset API (gated)",
   A16: "write manifest",
   A18: "`plan`, then `project ensure` (gated)",
+  A19: "`merge-guard status`, then `merge-guard ensure` (gated)",
   A20: "`bot guide`, then `bot verify --record`"
 };
+async function guardItem(ctx, manifest, repo) {
+  const item = (status3, detail) => ({
+    ...{ id: "A19", title: "Human-only merge guard", status: status3, detail, fix: FIX.A19 ?? "" },
+    found: manifest?.mergeGuard ? `ruleset #${manifest.mergeGuard.rulesetId}` : null,
+    required: status3 === "pass" || status3 === "fail"
+  });
+  if (manifest?.mergeGuard === void 0) return item("n/a", "not chosen");
+  if (repo === null) return item("unknown", "needs a reachable GitHub repository");
+  const result = await guardStatus(ctx, repo, manifest);
+  if (result === null) return item("n/a", "not chosen");
+  const status2 = result.state === "enforced" ? "pass" : result.state === "unknown" ? "unknown" : "fail";
+  return item(status2, `${result.state}: ${result.reasons.join("; ")}`);
+}
 async function botItem(manifest, repo, verify) {
   const item = (status2, detail) => ({
     ...{ id: "A20", title: "Bot identity", status: status2, detail, fix: FIX.A20 ?? "" },
@@ -3801,6 +4015,7 @@ async function audit(ctx, opts) {
     fix: "scaffold"
   });
   items.push(await projectItem(ctx, manifestRead.manifest, online ? opts.repo : null));
+  items.push(await guardItem(ctx, manifestRead.manifest, online ? opts.repo : null));
   items.push(
     await botItem(manifestRead.manifest, online ? opts.repo : null, opts.verifyBot ?? verifyBot)
   );
@@ -3812,7 +4027,7 @@ async function audit(ctx, opts) {
   else if (requiredItems.every(passing)) classification = "fully-set-up";
   else classification = "partially-set-up";
   if (opts.offline)
-    notes.push("Offline mode: remote checks (A1, A14, A15, A18, A20) were not run.");
+    notes.push("Offline mode: remote checks (A1, A14, A15, A18, A19, A20) were not run.");
   if (orgDefaultsPending.length > 0) {
     notes.push(
       `Org-level defaults cover ${orgDefaultsPending.join(", ")}; ask the user whether they count, then re-run with --accept-org-defaults.`
@@ -5326,10 +5541,10 @@ function confirm(dir, record, seen) {
 function intentForRequest(dir, repo, issue, opts) {
   const fresh = newIntent(repo, issue, opts.key);
   if (opts.key !== null || opts.forceNew) return fresh;
-  const same = listIntents(dir, repo).filter(
+  const same2 = listIntents(dir, repo).filter(
     (record) => record.key === null && record.phase !== "ABANDONED" && record.contentSha256 === fresh.contentSha256
   );
-  return same.find((record) => record.phase === "MAY_HAVE_SENT") ?? same[0] ?? fresh;
+  return same2.find((record) => record.phase === "MAY_HAVE_SENT") ?? same2[0] ?? fresh;
 }
 async function ensureRequest(ctx, dir, repo, issue, opts) {
   const run3 = () => ensureIntent(ctx, dir, intentForRequest(dir, repo, issue, opts), opts);
@@ -5839,6 +6054,11 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  merge-guard plan|ensure --human LOGIN [--yes merge-guard]
+                                    let only this person update the default branch
+  merge-guard status                live state, judged as the agent
+  merge-guard record-denial --evidence URL
+                                    record that GitHub refused the agent's merge
   bot guide                         steps to create your own GitHub App bot
   bot verify [--record]             check that the bot works for this repository
   bot token                         print a one-hour token, only for use in "$(…)"
@@ -6209,6 +6429,118 @@ async function cmdRuleset(env, sub) {
 $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome2.id ? ` (#${outcome2.id})` : ""}`
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+async function cmdMergeGuard(env, sub) {
+  if (sub === void 0 || !["plan", "ensure", "status", "record-denial"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: merge-guard plan|ensure --human LOGIN [--agent LOGIN] [--yes merge-guard] [--dry-run] | merge-guard status | merge-guard record-denial --evidence URL [--yes merge-guard-denial]"
+    );
+  await requireAuth(env);
+  const { repo } = await pinned(env, { requireRepo: true });
+  const { manifest } = readManifest(env.root);
+  const write = (next2) => {
+    if (next2 !== manifest) writeTextAtomic(join11(env.root, MANIFEST_PATH), serializeManifest(next2));
+  };
+  if (sub === "status") {
+    const status3 = await guardStatus(env.ctx, repo, manifest);
+    print(
+      env.out,
+      status3 ?? { state: "not-chosen", reasons: [], viewer: null },
+      () => status3 === null ? "➖ No merge guard is set up" : humanGuard(status3)
+    );
+    return EXIT.OK;
+  }
+  if (manifest === null)
+    throw new CutwaterError("USAGE", "The merge guard needs a valid manifest; run setup first");
+  if (sub === "record-denial") {
+    const guard = manifest.mergeGuard;
+    if (guard === void 0) throw new CutwaterError("USAGE", "No merge guard is recorded");
+    const evidence = requireFlag(env.args, "evidence");
+    if (!evidence.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`))
+      throw new CutwaterError("VALIDATION", `--evidence must be a link into ${repo}`);
+    const status3 = await guardStatus(env.ctx, repo, manifest);
+    if (status3 === null || status3.state === "drifted" || status3.viewer === null)
+      throw new CutwaterError(
+        "CONFLICT",
+        "The guard is not in its verified state; run ensure first"
+      );
+    if (!approvals(env.args)?.has("merge-guard-denial")) {
+      print(
+        env.out,
+        { status: "needs-confirmation", evidence },
+        () => "🔒 Only a person may confirm that GitHub refused a merge by the agent. Ask, then re-run with --yes merge-guard-denial."
+      );
+      return EXIT.NEEDS_CONFIRMATION;
+    }
+    write(withGuard(manifest, { ...guard, denial: { evidence, recordedAt: now() } }, now()));
+    print(
+      env.out,
+      { status: "recorded", evidence },
+      () => "✅ Recorded; run `cw merge-guard status`"
+    );
+    return EXIT.OK;
+  }
+  const agent = stringFlag(env.args, "agent") ?? manifest.bot?.login ?? await viewerLogin(env.ctx);
+  const branch = (await repoView(env.ctx, repo))?.defaultBranch ?? null;
+  if (branch === null)
+    throw new CutwaterError(
+      "CONFLICT",
+      "The default branch does not exist yet; push the setup first"
+    );
+  const plan = await planGuard(env.ctx, repo, {
+    ...{ human: requireFlag(env.args, "human"), agent, branch }
+  });
+  const approved = approvals(env.args)?.has("merge-guard") ?? false;
+  if (sub === "plan" || plan.action !== "none" && !approved && !env.ctx.dryRun) {
+    print(
+      env.out,
+      { status: sub === "plan" ? "plan" : "needs-confirmation", ...plan },
+      () => [
+        `🛡️  Merge guard for ${repo} (${plan.branch}): ${plan.action === "none" ? "no change" : plan.action}`,
+        `   May merge: ${plan.human.login} (id ${plan.human.id}), through a pull request`,
+        `   Agent: ${plan.agent}, refused by GitHub`,
+        ...plan.diff.map((line) => `   ~ ${line}`),
+        `   Other rules on this branch: ${plan.otherRules.join(", ") || "none"}`,
+        ...plan.notes.map((note) => `   ℹ️  ${note}`),
+        ...sub === "ensure" ? [
+          "🔒 This changes repository settings. Ask the user, then re-run with --yes merge-guard."
+        ] : []
+      ].join("\n")
+    );
+    return sub === "plan" ? EXIT.OK : EXIT.NEEDS_CONFIRMATION;
+  }
+  const live = await ensureGuard(env.ctx, repo, plan);
+  if (live === null) {
+    print(env.out, { status: "dry-run", ...plan }, () => `Dry run: would ${plan.action} the guard`);
+    return EXIT.OK;
+  }
+  const next = withGuard(
+    manifest,
+    {
+      ...{ human: plan.human, agent: plan.agent, rulesetId: live.id, branch: plan.branch },
+      updatedAt: live.updated_at ?? "unknown"
+    },
+    now()
+  );
+  write(next);
+  const status2 = await guardStatus(env.ctx, repo, next);
+  print(
+    env.out,
+    { status: plan.action === "none" ? "unchanged" : "applied", guard: status2 },
+    () => [
+      `✅ Merge guard ${plan.action === "none" ? "unchanged" : `${plan.action}d`} (ruleset #${live.id})`,
+      ...status2 ? [humanGuard(status2)] : []
+    ].join("\n")
+  );
+  return EXIT.OK;
+}
+function humanGuard(status2) {
+  const mark2 = { enforced: "✅", advisory: "⚠️ ", drifted: "❌", unknown: "❔", unavailable: "❔" };
+  return [
+    `${mark2[status2.state]} Merge guard: ${status2.state}`,
+    ...status2.reasons.map((reason2) => `   ${reason2}`)
+  ].join("\n");
 }
 async function cmdBot(env, sub) {
   if (sub === void 0 || !["guide", "verify", "token"].includes(sub))
@@ -6800,6 +7132,8 @@ async function run2(argv) {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "merge-guard":
+      return cmdMergeGuard(env, sub);
     case "project":
       return cmdProject(env, sub);
     case "bot":

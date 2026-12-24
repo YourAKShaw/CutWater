@@ -111,6 +111,44 @@ export interface Manifest {
   project?: ManifestProject;
   /** v2 only. The verified App bot. Never the key, its path or a token. */
   bot?: ManifestBot;
+  /** v2 only. The human-only merge guard, as last verified live. */
+  mergeGuard?: ManifestMergeGuard;
+}
+
+export interface ManifestMergeGuard {
+  human: { login: string; id: number };
+  agent: string;
+  rulesetId: number;
+  branch: string;
+  /** GitHub's own timestamp of the verified ruleset; another value means it was edited. */
+  updatedAt: string;
+  /** A person's record that GitHub refused a merge by the agent under this very ruleset. */
+  denial?: { evidence: string; recordedAt: string };
+}
+
+function mergeGuardProblems(value: unknown): string[] {
+  if (!isObject(value)) return ["mergeGuard must be an object"];
+  const errors: string[] = [];
+  const known = ["human", "agent", "rulesetId", "branch", "updatedAt", "denial"];
+  for (const key of Object.keys(value))
+    if (!known.includes(key)) errors.push(`unknown mergeGuard property "${key}"`);
+  const { human, denial } = value;
+  if (!isObject(human) || typeof human.login !== "string" || !Number.isSafeInteger(human.id))
+    errors.push("mergeGuard.human must have a login and an integer id");
+  for (const key of ["agent", "branch", "updatedAt"])
+    if (typeof value[key] !== "string" || value[key] === "")
+      errors.push(`mergeGuard.${key} must be a non-empty string`);
+  if (!Number.isSafeInteger(value.rulesetId))
+    errors.push("mergeGuard.rulesetId must be an integer");
+  if (
+    denial !== undefined &&
+    (!isObject(denial) ||
+      typeof denial.evidence !== "string" ||
+      !denial.evidence.startsWith("https://github.com/") ||
+      typeof denial.recordedAt !== "string")
+  )
+    errors.push("mergeGuard.denial must have a github.com evidence link and recordedAt");
+  return errors;
 }
 
 export interface ManifestBot {
@@ -195,6 +233,7 @@ export function validateManifest(value: unknown): string[] {
     "applied",
     "project",
     "bot",
+    "mergeGuard",
   ]);
   for (const key of Object.keys(value))
     if (!allowed.has(key)) errors.push(`unknown property "${key}"`);
@@ -262,6 +301,10 @@ export function validateManifest(value: unknown): string[] {
     errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
     if ("identity" in choices && !["bot", "user"].includes(String(choices.identity)))
       errors.push("choices.identity must be bot or user");
+    if ("mergeGuard" in value) {
+      if (!v2) errors.push("mergeGuard needs schemaVersion 2");
+      errors.push(...mergeGuardProblems(value.mergeGuard));
+    }
     if ("bot" in value) {
       if (!v2) errors.push("bot needs schemaVersion 2");
       if (choices.identity !== "bot") errors.push("bot needs choices.identity bot");
@@ -534,6 +577,7 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
     },
     ...(project ? { project } : {}),
     ...(bot ? { bot } : {}),
+    ...(input.previous?.mergeGuard ? { mergeGuard: input.previous.mergeGuard } : {}),
   };
   const changed =
     input.previous === null ||
@@ -543,10 +587,8 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
   return { manifest: next, changed };
 }
 
-/** Record a verified bot; the same object comes back when nothing changed. */
-export function withBot(manifest: Manifest, bot: ManifestBot, now: string): Manifest {
-  if (manifest.choices.identity === "bot" && JSON.stringify(manifest.bot) === JSON.stringify(bot))
-    return manifest;
+/** The same manifest as v2, with the v1 Projects field moved to its new shape. */
+function asV2(manifest: Manifest, now: string): Manifest {
   const choices = { ...manifest.choices };
   delete choices.projectsBoard;
   const project = migrateProjectChoice(manifest.choices);
@@ -554,13 +596,27 @@ export function withBot(manifest: Manifest, bot: ManifestBot, now: string): Mani
     ...manifest,
     schemaVersion: 2,
     updatedAt: now,
-    choices: {
-      ...choices,
-      ...(project ? { project } : {}),
-      identity: "bot",
-    },
-    bot,
+    choices: { ...choices, ...(project ? { project } : {}) },
   };
+}
+
+/** Record a verified bot; the same object comes back when nothing changed. */
+export function withBot(manifest: Manifest, bot: ManifestBot, now: string): Manifest {
+  if (manifest.choices.identity === "bot" && JSON.stringify(manifest.bot) === JSON.stringify(bot))
+    return manifest;
+  const next = asV2(manifest, now);
+  return { ...next, choices: { ...next.choices, identity: "bot" }, bot };
+}
+
+/** Record a verified guard. A changed ruleset or agent drops the old refusal record. */
+export function withGuard(manifest: Manifest, guard: ManifestMergeGuard, now: string): Manifest {
+  const { denial, ...old } = manifest.mergeGuard ?? {};
+  const { denial: given, ...facts } = guard;
+  const kept = given ?? (JSON.stringify(old) === JSON.stringify(facts) ? denial : undefined);
+  const mergeGuard = { ...facts, ...(kept ? { denial: kept } : {}) };
+  return JSON.stringify(manifest.mergeGuard) === JSON.stringify(mergeGuard)
+    ? manifest
+    : { ...asV2(manifest, now), mergeGuard };
 }
 
 export function serializeManifest(manifest: Manifest): string {

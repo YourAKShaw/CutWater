@@ -10,6 +10,7 @@
 - [Bot identity](#bot-identity)
 - [Scaffolded workflow hygiene](#scaffolded-workflow-hygiene)
 - [Hard enforcement in the client](#hard-enforcement-in-the-client)
+- [Merge guard](#merge-guard)
 - [Limits](#limits)
 
 ## Threat model
@@ -96,6 +97,28 @@ Rules in a skill are a request, not a guarantee. For hard limits, add client-lev
 - **Codex:** copy `assets/client-rules/codex.rules` to `~/.codex/rules/`, and check its syntax against your Codex version.
 
 These snippets are optional and prefix-based: they catch `gh pr merge …` and `git push --force …` as typed, but not every argument order.
+
+## Merge guard
+
+What stops an agent from merging, from weakest to strongest:
+
+| Level | Stops | Bypassed by |
+| :--- | :--- | :--- |
+| 1. The rules in this skill | An agent that follows them | Ignoring the skill |
+| 2. The helper's allowlist | Merges through `cw` | Calling `gh`, `curl` or GraphQL directly |
+| 3. Client deny rules | Commands as typed | Another spelling, script or client |
+| 4. The merge guard | Any merge or push to the default branch by the agent's account | Holding the person's credential, or the right to edit rulesets |
+
+Only level 4 is enforced by GitHub. `Contents: write` is enough to merge, so no token scope replaces it, and a required review does not decide who presses merge.
+
+Offer it only after a separate bot works and the setup PR is merged:
+
+1. `cw merge-guard plan --human <login>` is read-only. Show all of it, above all who else loses access.
+2. After a yes: `cw merge-guard ensure --human <login> --yes merge-guard`. It needs Administration rights, which the agent should not have. If the bot lacks them, do not ask to grant them: the person runs the same command in their own terminal with `CUTWATER_IDENTITY=user`.
+3. `cw merge-guard status`, run as the agent, names each gap. Report that state word for word. Never call the branch protected or enforced while it says `advisory`.
+4. The proof is for a person, on a disposable repository with the same setup: open a pull request with passing checks and an approval, try to merge it with the bot's token, see GitHub refuse, then merge it as the person. They link the refused attempt with `cw merge-guard record-denial --evidence <url> --yes merge-guard-denial`. Never try a merge yourself, not even as a test.
+
+If it goes wrong, the person deletes `cutwater-human-merge-guard` in Settings → Rules → Rulesets.
 
 ## Limits
 

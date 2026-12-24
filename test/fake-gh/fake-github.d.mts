@@ -78,6 +78,10 @@ export interface FakeState {
   orgDotGithub: Record<string, string[]>;
   /** Calls that take effect but return a failure to the client. */
   lostResponses?: { match: string; times: number; stderr?: string }[];
+  /** Accounts with a public profile. */
+  users?: Record<string, { id: number; type: string }>;
+  /** False when the account cannot edit rulesets; missing means it can. */
+  admin?: boolean;
   /** Act as a GitHub App installation token: GET /user is refused. */
   appToken?: boolean;
   /** Fail `times` calls whose verb starts with `match`, after letting `skip` through. */
@@ -88,6 +92,13 @@ export interface FakeState {
 
 export function newState(overrides?: Partial<FakeState>): FakeState;
 export function newRepo(overrides?: Partial<FakeRepo>): FakeRepo;
+/** GitHub's decision on an update of the default branch. */
+export function tryUpdateDefaultBranch(
+  state: FakeState,
+  repo: string,
+  login: string,
+  how: { viaPullRequest: boolean },
+): { allowed: boolean; by: string | null };
 export function handle(
   state: FakeState,
   args: string[],

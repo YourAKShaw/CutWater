@@ -5,6 +5,7 @@
  * Phase 0 audit: checks a repository against the A1–A20 checklist in
  * references/init-checklist.md and classifies it. Read-only.
  */
+import { guardStatus } from "./mergeguard.ts";
 import { CutwaterError } from "./errors.ts";
 import { loadBotConfig, verifyBot } from "./bot.ts";
 import { join } from "node:path";
@@ -215,8 +216,29 @@ const FIX: Record<string, string> = {
   A15: "ruleset API (gated)",
   A16: "write manifest",
   A18: "`plan`, then `project ensure` (gated)",
+  A19: "`merge-guard status`, then `merge-guard ensure` (gated)",
   A20: "`bot guide`, then `bot verify --record`",
 };
+
+/** A19: only a guard proven live passes. Everything less fails or stays unknown. */
+async function guardItem(
+  ctx: ExecContext,
+  manifest: Manifest | null,
+  repo: string | null,
+): Promise<AuditItem> {
+  const item = (status: ItemStatus, detail: string): AuditItem => ({
+    ...{ id: "A19", title: "Human-only merge guard", status, detail, fix: FIX.A19 ?? "" },
+    found: manifest?.mergeGuard ? `ruleset #${manifest.mergeGuard.rulesetId}` : null,
+    required: status === "pass" || status === "fail",
+  });
+  if (manifest?.mergeGuard === undefined) return item("n/a", "not chosen");
+  if (repo === null) return item("unknown", "needs a reachable GitHub repository");
+  const result = await guardStatus(ctx, repo, manifest);
+  if (result === null) return item("n/a", "not chosen");
+  const status =
+    result.state === "enforced" ? "pass" : result.state === "unknown" ? "unknown" : "fail";
+  return item(status, `${result.state}: ${result.reasons.join("; ")}`);
+}
 
 /** A20: the chosen App bot, checked live. A machine without its settings proves nothing. */
 async function botItem(
@@ -478,6 +500,7 @@ export async function audit(ctx: ExecContext, opts: AuditOptions): Promise<Audit
   });
 
   items.push(await projectItem(ctx, manifestRead.manifest, online ? opts.repo : null));
+  items.push(await guardItem(ctx, manifestRead.manifest, online ? opts.repo : null));
   items.push(
     await botItem(manifestRead.manifest, online ? opts.repo : null, opts.verifyBot ?? verifyBot),
   );
@@ -492,7 +515,7 @@ export async function audit(ctx: ExecContext, opts: AuditOptions): Promise<Audit
   else classification = "partially-set-up";
 
   if (opts.offline)
-    notes.push("Offline mode: remote checks (A1, A14, A15, A18, A20) were not run.");
+    notes.push("Offline mode: remote checks (A1, A14, A15, A18, A19, A20) were not run.");
   if (orgDefaultsPending.length > 0) {
     notes.push(
       `Org-level defaults cover ${orgDefaultsPending.join(", ")}; ask the user whether they count, then re-run with --accept-org-defaults.`,

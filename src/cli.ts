@@ -52,6 +52,7 @@ import {
   readManifest,
   serializeManifest,
   withBot,
+  withGuard,
   type ManifestFile,
   type Manifest,
 } from "./lib/manifest.ts";
@@ -80,6 +81,7 @@ import { formatBoard } from "./lib/board.ts";
 import { createSeeds, prepareSeeds, SETUP_KEY, validateSeeds } from "./lib/seed.ts";
 import { botConfigPath, botGuide, loadBotConfig, mintToken, verifyBot } from "./lib/bot.ts";
 import { isBotToken, type BotSession } from "./lib/identity.ts";
+import { ensureGuard, guardStatus, planGuard, type GuardStatus } from "./lib/mergeguard.ts";
 import { readText, writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
@@ -114,6 +116,11 @@ Setup (Phase 0)
                                     create or adopt the planned Project; gated
   project sync --issue N | --pr N [--label-changed]
                                     put the task on the board; best-effort, exits 0
+  merge-guard plan|ensure --human LOGIN [--yes merge-guard]
+                                    let only this person update the default branch
+  merge-guard status                live state, judged as the agent
+  merge-guard record-denial --evidence URL
+                                    record that GitHub refused the agent's merge
   bot guide                         steps to create your own GitHub App bot
   bot verify [--record]             check that the bot works for this repository
   bot token                         print a one-hour token, only for use in "$(…)"
@@ -520,6 +527,122 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
       : `🛡️  Ruleset ${outcome.action}${outcome.id ? ` (#${outcome.id})` : ""}`,
   );
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
+}
+
+/** `merge-guard plan|ensure|status|record-denial` (ADR 0014). */
+async function cmdMergeGuard(env: Env, sub: string | undefined): Promise<number> {
+  if (sub === undefined || !["plan", "ensure", "status", "record-denial"].includes(sub))
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: merge-guard plan|ensure --human LOGIN [--agent LOGIN] [--yes merge-guard] [--dry-run] | merge-guard status | merge-guard record-denial --evidence URL [--yes merge-guard-denial]",
+    );
+  await requireAuth(env);
+  const { repo } = await pinned(env, { requireRepo: true });
+  const { manifest } = readManifest(env.root);
+  const write = (next: Manifest) => {
+    if (next !== manifest) writeTextAtomic(join(env.root, MANIFEST_PATH), serializeManifest(next));
+  };
+
+  if (sub === "status") {
+    const status = await guardStatus(env.ctx, repo as string, manifest);
+    print(env.out, status ?? { state: "not-chosen", reasons: [], viewer: null }, () =>
+      status === null ? "➖ No merge guard is set up" : humanGuard(status),
+    );
+    return EXIT.OK;
+  }
+  if (manifest === null)
+    throw new CutwaterError("USAGE", "The merge guard needs a valid manifest; run setup first");
+
+  if (sub === "record-denial") {
+    const guard = manifest.mergeGuard;
+    if (guard === undefined) throw new CutwaterError("USAGE", "No merge guard is recorded");
+    const evidence = requireFlag(env.args, "evidence");
+    if (!evidence.toLowerCase().startsWith(`https://github.com/${(repo as string).toLowerCase()}/`))
+      throw new CutwaterError("VALIDATION", `--evidence must be a link into ${repo}`);
+    const status = await guardStatus(env.ctx, repo as string, manifest);
+    if (status === null || status.state === "drifted" || status.viewer === null)
+      throw new CutwaterError(
+        "CONFLICT",
+        "The guard is not in its verified state; run ensure first",
+      );
+    if (!approvals(env.args)?.has("merge-guard-denial")) {
+      print(
+        env.out,
+        { status: "needs-confirmation", evidence },
+        () =>
+          "🔒 Only a person may confirm that GitHub refused a merge by the agent. Ask, then re-run with --yes merge-guard-denial.",
+      );
+      return EXIT.NEEDS_CONFIRMATION;
+    }
+    write(withGuard(manifest, { ...guard, denial: { evidence, recordedAt: now() } }, now()));
+    print(
+      env.out,
+      { status: "recorded", evidence },
+      () => "✅ Recorded; run `cw merge-guard status`",
+    );
+    return EXIT.OK;
+  }
+
+  const agent =
+    stringFlag(env.args, "agent") ?? manifest.bot?.login ?? (await viewerLogin(env.ctx));
+  const branch = (await repoView(env.ctx, repo as string))?.defaultBranch ?? null;
+  if (branch === null)
+    throw new CutwaterError(
+      "CONFLICT",
+      "The default branch does not exist yet; push the setup first",
+    );
+  const plan = await planGuard(env.ctx, repo as string, {
+    ...{ human: requireFlag(env.args, "human"), agent, branch },
+  });
+  const approved = approvals(env.args)?.has("merge-guard") ?? false;
+  if (sub === "plan" || (plan.action !== "none" && !approved && !env.ctx.dryRun)) {
+    print(env.out, { status: sub === "plan" ? "plan" : "needs-confirmation", ...plan }, () =>
+      [
+        `🛡️  Merge guard for ${repo} (${plan.branch}): ${plan.action === "none" ? "no change" : plan.action}`,
+        `   May merge: ${plan.human.login} (id ${plan.human.id}), through a pull request`,
+        `   Agent: ${plan.agent}, refused by GitHub`,
+        ...plan.diff.map((line) => `   ~ ${line}`),
+        `   Other rules on this branch: ${plan.otherRules.join(", ") || "none"}`,
+        ...plan.notes.map((note) => `   ℹ️  ${note}`),
+        ...(sub === "ensure"
+          ? [
+              "🔒 This changes repository settings. Ask the user, then re-run with --yes merge-guard.",
+            ]
+          : []),
+      ].join("\n"),
+    );
+    return sub === "plan" ? EXIT.OK : EXIT.NEEDS_CONFIRMATION;
+  }
+  const live = await ensureGuard(env.ctx, repo as string, plan);
+  if (live === null) {
+    print(env.out, { status: "dry-run", ...plan }, () => `Dry run: would ${plan.action} the guard`);
+    return EXIT.OK;
+  }
+  const next = withGuard(
+    manifest,
+    {
+      ...{ human: plan.human, agent: plan.agent, rulesetId: live.id, branch: plan.branch },
+      updatedAt: live.updated_at ?? "unknown",
+    },
+    now(),
+  );
+  write(next);
+  const status = await guardStatus(env.ctx, repo as string, next);
+  print(env.out, { status: plan.action === "none" ? "unchanged" : "applied", guard: status }, () =>
+    [
+      `✅ Merge guard ${plan.action === "none" ? "unchanged" : `${plan.action}d`} (ruleset #${live.id})`,
+      ...(status ? [humanGuard(status)] : []),
+    ].join("\n"),
+  );
+  return EXIT.OK;
+}
+
+function humanGuard(status: GuardStatus): string {
+  const mark = { enforced: "✅", advisory: "⚠️ ", drifted: "❌", unknown: "❔", unavailable: "❔" };
+  return [
+    `${mark[status.state]} Merge guard: ${status.state}`,
+    ...status.reasons.map((reason) => `   ${reason}`),
+  ].join("\n");
 }
 
 /** `bot guide|verify|token`: the user's own GitHub App (ADR 0012). */
@@ -1132,6 +1255,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdLabels(env, sub);
     case "ruleset":
       return cmdRuleset(env, sub);
+    case "merge-guard":
+      return cmdMergeGuard(env, sub);
     case "project":
       return cmdProject(env, sub);
     case "bot":
