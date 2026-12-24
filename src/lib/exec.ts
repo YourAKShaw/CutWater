@@ -367,7 +367,8 @@ export function assertAllowed(
       throw forbidden("cutwater never merges pull requests");
     }
     if (method === "GET") {
-      if (path === "user") return;
+      // A public profile: only used to turn the maintainer's login into an id.
+      if (path === "user" || /^users\/[A-Za-z0-9-]+$/.test(path)) return;
       assertPinnedApiPath(path, pinnedRepo, true);
       return;
     }
@@ -613,18 +614,23 @@ async function accountFor(
     return { identity: "bot", env: { GH_TOKEN: await session.token() } };
   if (!session.announced.has(action)) {
     session.announced.add(action);
-    const who = await ctx.runner("gh", ["api", "user"], { cwd: ctx.cwd, env: AS_USER });
-    if (who.code !== 0)
+    const login = await storedLogin(ctx);
+    if (login === null)
       throw new CutwaterError(
         "AUTH",
         `bots can't ${resolution.reason}, and you are not signed in to gh`,
         undefined,
         "Run `gh auth login` with your own account",
       );
-    const { login } = JSON.parse(who.stdout) as { login: string };
     session.announce(fallbackLine(login, resolution));
   }
   return { identity: "user", env: AS_USER };
+}
+
+/** Who gh's own stored login belongs to, whatever token this run uses; null when there is none. */
+export async function storedLogin(ctx: ExecContext): Promise<string | null> {
+  const who = await ctx.runner("gh", ["api", "user"], { cwd: ctx.cwd, env: AS_USER });
+  return who.code === 0 ? (JSON.parse(who.stdout) as { login: string }).login : null;
 }
 
 /** Run an allowlisted command. Mutating gh calls are skipped in dry-run mode. */

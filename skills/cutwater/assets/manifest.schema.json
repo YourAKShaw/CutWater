@@ -152,6 +152,33 @@
         }
       }
     },
+    "mergeGuard": {
+      "type": "object",
+      "description": "v2. The human-only merge guard, as last verified live.",
+      "additionalProperties": false,
+      "required": ["human", "agent", "rulesetId", "branch", "updatedAt"],
+      "properties": {
+        "human": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["login", "id"],
+          "properties": { "login": { "type": "string" }, "id": { "type": "integer" } }
+        },
+        "agent": { "type": "string", "minLength": 1 },
+        "rulesetId": { "type": "integer" },
+        "branch": { "type": "string", "minLength": 1 },
+        "updatedAt": { "type": "string", "minLength": 1 },
+        "denial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["evidence", "recordedAt"],
+          "properties": {
+            "evidence": { "type": "string", "pattern": "^https://github\\.com/" },
+            "recordedAt": { "type": "string" }
+          }
+        }
+      }
+    },
     "bot": {
       "type": "object",
       "description": "v2. The verified App bot. Never the key, its path or a token.",
@@ -165,5 +192,5 @@
       }
     }
   },
-  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "anyOf": [{ "required": ["project"] }, { "required": ["bot"] }] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }, { "required": ["identity"] }] } }} }}]
+  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "anyOf": [{ "required": ["project"] }, { "required": ["bot"] }, { "required": ["mergeGuard"] }] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }, { "required": ["identity"] }] } }} }}]
 }

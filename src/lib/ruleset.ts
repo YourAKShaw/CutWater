@@ -9,7 +9,7 @@
 import { CutwaterError } from "./errors.ts";
 import { gh, ghJson, type ExecContext } from "./exec.ts";
 import { readAsset } from "./templates.ts";
-import { RULESET_NAME } from "../version.ts";
+import { GUARD_RULESET_NAME, RULESET_NAME } from "../version.ts";
 
 export interface RulesetSummary {
   id: number;
@@ -42,7 +42,10 @@ export async function findRuleset(ctx: ExecContext, repo: string): Promise<Rules
       error: `cannot read rulesets (${(result.stderr.trim().split("\n")[0] ?? "").slice(0, 120)})`,
     };
   }
-  const list = JSON.parse(result.stdout) as RulesetSummary[];
+  // The merge guard targets the same branch but requires no pull request, so it is no baseline.
+  const list = (JSON.parse(result.stdout) as RulesetSummary[]).filter(
+    (ruleset) => ruleset.name !== GUARD_RULESET_NAME,
+  );
   const named = list.find((ruleset) => ruleset.name === RULESET_NAME);
   if (named) return { ruleset: named, error: null };
   for (const candidate of list.filter(

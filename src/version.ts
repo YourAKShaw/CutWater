@@ -21,4 +21,5 @@ export const MANIFEST_SCHEMA_URL =
   "https://raw.githubusercontent.com/YourAKShaw/CutWater/main/skills/cutwater/assets/manifest.schema.json";
 
 /** Name of the default-branch ruleset cutwater creates and looks for. */
+export const GUARD_RULESET_NAME = "cutwater-human-merge-guard";
 export const RULESET_NAME = "cutwater-default-branch";
