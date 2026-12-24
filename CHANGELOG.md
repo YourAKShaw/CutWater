@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- A repository can opt in to showing named review bots in `cw read` with `trustedReviewers` (empty by default, bot logins only). The interview asks only when a review bot has commented ([#51](https://github.com/YourAKShaw/CutWater/issues/51)).
 - `cw read` shows text by the maintainer's own bots without `--include-untrusted` when they are listed by exact login in `trustedBots` (manifest or `~/.config/cutwater/config.json`). The text stays fenced and scanned ([#36](https://github.com/YourAKShaw/CutWater/issues/36)).
 - The task loop opens every PR as a draft, marks it ready only on green CI, and returns it to draft before pushing requested changes, so auto-review bots run once per round ([#68](https://github.com/YourAKShaw/CutWater/issues/68)).
 - The interview collects Projects choices in the same single round (`project` in `answers.json`, off by default). `cw defaults` proposes adopting a board already linked to the repository, validation reports every Projects problem at once, and a v0.1 `projectsBoard` title still works ([#11](https://github.com/YourAKShaw/CutWater/issues/11)).
