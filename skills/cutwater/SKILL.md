@@ -131,6 +131,8 @@ When the user changes the work mid-task, decide, state the decision in one line 
 | Adds or changes criteria or approach, same user-facing goal, same PR | Edit the issue body + a log comment quoting the change |
 | A different goal that could ship or be reverted on its own | New issue + new branch from the default branch; link both ways |
 
+Unsure whether a request fits? `cw scope drift` gives a hint; on `possible_scope_drift`, explain it and ask the user before starting.
+
 Tie-breaker: "Would a reviewer want to revert this separately?" If yes, open a new issue. Worked examples: [interruptions.md](references/interruptions.md).
 
 ## Confirmation gates

@@ -76,6 +76,7 @@ References never link to each other, because agents sometimes preview files part
 | `lib/policy.ts` | The repository policy: strict parsing, the snapshot, guidance and rule changes |
 | `lib/dependencies.ts` | The rule that finds new direct npm packages; pure |
 | `lib/policycheck.ts` | The verdict for local changes and pull requests, and the record per task ([ADR 0016](adr/0016-policy-snapshot.md)) |
+| `lib/drift.ts` | The hint that a mid-task request may be another task: words and paths only, never a decision |
 | `lib/seed.ts` | The approved first batch of issues: checked together, created with stable keys |
 | `lib/board.ts` | The board section of `cw status`: counts, your cards, drift from labels |
 | `lib/graphql.ts` | The only GraphQL documents that may be sent, each with its pin check |
