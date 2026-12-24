@@ -380,8 +380,70 @@ export function handleGraphql(state, input) {
       data: { updateProjectV2Field: { projectV2Field: { id: field.id, options: field.options } } },
     });
   }
+  if (name === "CutwaterThreadItem") {
+    const repo = state.repos[`${variables.owner}/${variables.name}`];
+    const isPull = repo?.pulls.some((p) => p.number === variables.number);
+    const record = (isPull ? repo.pulls : (repo?.issues ?? [])).find(
+      (r) => r.number === variables.number,
+    );
+    if (!record) return json({ data: { repository: { issueOrPullRequest: null } } });
+    return json({
+      data: {
+        repository: {
+          issueOrPullRequest: threadNode(
+            state,
+            record,
+            isPull,
+            `${variables.owner}/${variables.name}`,
+          ),
+        },
+      },
+    });
+  }
   return fail(`fake gh: unsupported GraphQL operation ${name}`, 2);
 }
+
+function threadNode(state, record, isPull, repoName) {
+  const url = `https://github.com/${repoName}/${isPull ? "pull" : "issues"}/${record.number}`;
+  const items = Object.values(state.projects ?? {})
+    .flat()
+    .flatMap((project) =>
+      project.items.filter((item) => item.contentUrl === url).map((item) => ({ ...item, project })),
+    );
+  return {
+    __typename: isPull ? "PullRequest" : "Issue",
+    number: record.number,
+    url,
+    state: (record.state ?? "open").toUpperCase(),
+    ...(isPull ? { isDraft: record.isDraft === true } : {}),
+    labels: { nodes: record.labels ?? [] },
+    projectItems: {
+      nodes: items.map(({ id, project, fieldValues }) => ({
+        id,
+        project: { id: project.id },
+        fieldValues: { nodes: selectValues(project, fieldValues) },
+      })),
+    },
+    ...(isPull
+      ? {
+          closingIssuesReferences: {
+            nodes: (record.closes ?? []).map((number) => ({
+              number,
+              repository: { nameWithOwner: repoName },
+            })),
+          },
+        }
+      : {}),
+  };
+}
+
+const selectValues = (project, values) =>
+  Object.entries(values).flatMap(([fieldId, optionId]) => {
+    const option = project.fields
+      .find((f) => f.id === fieldId)
+      ?.options.find((o) => o.id === optionId);
+    return option ? [{ optionId, name: option.name, field: { id: fieldId } }] : [{}];
+  });
 
 const fullOption = (o) => ({ color: "GRAY", description: "", ...o });
 const missingNode = (id) => fail(`gh: Could not resolve to a node with the global id of '${id}'`);

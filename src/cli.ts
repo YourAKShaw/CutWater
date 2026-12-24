@@ -73,12 +73,14 @@ import { scanSecrets } from "./lib/secrets.ts";
 import { lintTitle, TRACKERS, type Tracker } from "./lib/title.ts";
 import { loadTrust } from "./lib/trust.ts";
 import { ensureProject, planProject, type EnsureResult } from "./lib/project.ts";
+import { syncProject, type SyncResult } from "./lib/sync.ts";
 import { writeTextAtomic } from "./lib/fsutil.ts";
 import { MANIFEST_PATH, VERSION } from "./version.ts";
 
 const BOOLEANS = new Set([
   "include-untrusted",
   "force-new",
+  "label-changed",
   "json",
   "dry-run",
   "offline",
@@ -103,6 +105,8 @@ Setup (Phase 0)
                                     apply a plan; gated entries need explicit ids
   project ensure --plan FILE [--yes ID,ID] [--dry-run]
                                     create or adopt the planned Project; gated
+  project sync --issue N | --pr N [--label-changed]
+                                    put the task on the board; best-effort, exits 0
   labels sync [--emoji] [--dry-run] create or update the standard labels
   ruleset status | ruleset ensure [--yes ruleset] [--dry-run]
   manifest validate | manifest write --answers FILE [--dry-run]
@@ -473,10 +477,57 @@ async function cmdRuleset(env: Env, sub: string | undefined): Promise<number> {
   return outcome.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
 }
 
+/** Best-effort, like `react`: apart from a wrong command line it always exits 0. */
+async function cmdProjectSync(env: Env): Promise<number> {
+  const issue = intFlag(env.args, "issue");
+  const pr = intFlag(env.args, "pr");
+  const number = issue ?? pr;
+  if (number === null || (issue !== null && pr !== null))
+    throw new CutwaterError("USAGE", "Usage: project sync --issue N | --pr N [--label-changed]");
+  let result: SyncResult;
+  try {
+    await requireAuth(env);
+    const { repo } = await pinned(env, { requireRepo: true });
+    result = await syncProject(env.ctx, repo as string, readManifest(env.root).manifest, {
+      number,
+      kind: issue === null ? "pr" : "issue",
+      labelChanged: boolFlag(env.args, "label-changed"),
+    });
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    result = { status: "skipped", items: [], reason: error.message, fix: error.remediation };
+  }
+  print(env.out, result, () => humanSync(result));
+  return EXIT.OK;
+}
+
+function humanSync(result: SyncResult): string {
+  if (result.status === "skipped")
+    return `⚠️  Project sync skipped: ${result.reason} — fix: ${result.fix}`;
+  const lines = result.items.flatMap((item) => [
+    `${result.status === "drift" ? "⚠️ " : "📋"} #${item.number}${item.added ? " added to the board" : ""}`,
+    ...item.fields.map((f) => {
+      const was = f.from === null ? "empty" : f.from;
+      if (f.result === "unchanged") return `   ${f.field}: ${f.to} (unchanged)`;
+      if (f.result === "no-option")
+        return `   ${f.field}: left as ${was}; the board has no option ${f.to}`;
+      if (f.result === "drift")
+        return `   ${f.field}: the board says ${was}, the labels say ${f.to}; not overwritten`;
+      return `   ${f.field}: ${was} → ${f.to}${f.result === "planned" ? " (dry run)" : ""}`;
+    }),
+  ]);
+  if (result.reason) lines.push(`   ${result.reason} — ${result.fix}`);
+  return lines.join("\n");
+}
+
 /** `project ensure`: the gated board step, after `apply` and before the setup commit. */
 async function cmdProject(env: Env, sub: string | undefined): Promise<number> {
+  if (sub === "sync") return cmdProjectSync(env);
   if (sub !== "ensure")
-    throw new CutwaterError("USAGE", "Usage: project ensure --plan FILE [--yes IDS] [--dry-run]");
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: project ensure --plan FILE [--yes IDS] [--dry-run] | project sync --issue N | --pr N [--label-changed]",
+    );
   const plan = validatePlan(readJsonFile(requireFlag(env.args, "plan")));
   const { manifest } = readManifest(env.root);
   if (manifest === null)

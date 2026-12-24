@@ -61,7 +61,8 @@
             "mode": { "enum": ["create", "adopt"] },
             "title": { "type": "string" },
             "fields": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
-            "seed": { "type": "boolean" }
+            "seed": { "type": "boolean" },
+            "items": { "enum": ["issues", "issues+prs"], "description": "Which cards the board holds. Missing means issues." }
           }
         }
       }
