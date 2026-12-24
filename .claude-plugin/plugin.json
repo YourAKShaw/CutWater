@@ -2,7 +2,7 @@
   "name": "cutwater",
   "displayName": "cutwater",
   "version": "0.1.0",
-  "description": "A GitHub-native, issue-first SDLC workflow: audit and set up a repository, then drive every task as issue, branch, Conventional Commits and a pull request the user merges.",
+  "description": "A GitHub-native, issue-first SDLC workflow: audit and set up a repository (with an optional GitHub Projects board), then drive every task as issue, branch, Conventional Commits and a pull request the user merges.",
   "author": {
     "name": "Ayush Kumar Shaw",
     "url": "https://github.com/YourAKShaw"

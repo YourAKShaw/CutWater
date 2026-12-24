@@ -7,13 +7,12 @@
 | CI-failure triage | v1.1 | Guidance below; read-only diagnosis | — |
 | Post-merge cleanup | v1.1 | Guidance below | Remote deletion is gated |
 | Milestones and releases | v1.2 | Guidance below | Gated |
-| Projects board sync | v0.2, opt-in | `cw project ensure` and `cw project sync` (`task-lifecycle.md`) | Setup is gated; needs the `project` scope |
 
 Items marked v1.1 and v1.2 have no helper subcommands yet. Follow the guidance by hand, with the same gates.
 
 ## Status
 
-`cw status` lists the issues assigned to you, your open PRs with their draft flag and check state (passing, failing, pending, none), and your `<login>/*` branches that have no open PR. Present it as three short lists. With a GitHub Project it also shows the cards per Status, your cards, and where the board and the labels disagree. Drift is only reported: ask the user which side is right. If the labels are, run the printed `cw project sync` command; if the board is, change the label. The board is read up to 300 cards. Suggest a next step for each failing PR, each orphan branch, and each draft whose checks pass: it may be waiting for `gh pr ready`.
+`cw status` lists the issues assigned to you, your open PRs with their draft flag and check state (passing, failing, pending, none), and your `<login>/*` branches that have no open PR. Present it as three short lists. With a GitHub Project it also shows the cards per Status, your cards, and where the board and the labels disagree; ask the user which side is right. The board is read up to 300 cards. Suggest a next step for each failing PR, each orphan branch, and each draft whose checks pass: it may be waiting for `gh pr ready`.
 
 ## CI-failure triage
 
