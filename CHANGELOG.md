@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Setup can seed a new board with up to seven user-approved issues and a "repository setup" issue that the setup PR closes. `cw issue seed` creates them as one gated batch that resumes without duplicates ([#17](https://github.com/YourAKShaw/CutWater/issues/17)).
 - `cw status` shows the GitHub Project: cards per Status, your cards, and every issue whose board values disagree with its labels or that has no card, each with the fix command ([#18](https://github.com/YourAKShaw/CutWater/issues/18)).
 - `cw project sync --issue N` or `--pr N` puts a task on the board and sets its Status and Priority from its labels. It is best-effort, and it reports a card someone moved by hand instead of moving it back ([#16](https://github.com/YourAKShaw/CutWater/issues/16)).
 - `cw audit` checks the chosen GitHub Project live as item A18: that it exists, is open and linked, and has every recorded field and option ([#15](https://github.com/YourAKShaw/CutWater/issues/15)).

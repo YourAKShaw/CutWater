@@ -34,6 +34,7 @@
 | Branching | Default branch name | Existing default, else `main` | `defaultBranch` |
 | Extras | Wiki / default-branch ruleset | off / **ask** | `wiki`, `ruleset` |
 | Projects | Set up a GitHub Project board? On: title, owner, create new or adopt `#N`, fields (`status`, `priority`, optional `size`, `target-date`), cards for issues only or also for PRs (`items`: `issues`, `issues+prs`), seed the backlog | **off**. Title `<name> Development`, owner = repository owner, fields Status and Priority, no seeding. A board already linked to the repository is proposed for adoption | `project.enabled`, `project.mode`, `project.number`, `project.title`, `project.owner`, `project.fields`, `project.items`, `project.seed` |
+| | Only if seeding: "What are the first things you want to build?" Up to 7 one-line goals; an empty reply is fine | none: only the setup issue is created | not in answers.json; keep the goals for the seed file |
 | | CodeRabbit config (`.coderabbit.yaml`)? Works only if the CodeRabbit app is installed. off / quiet / chill / assertive | **off**: third-party app, so never assumed. Suggest `assertive` for solo maintainers | `coderabbit` |
 | Labels | Emoji in label names? | no: plain names are easier to type in `--label` | `emojiLabels` |
 | Trust | Do you run your own GitHub App bot? Its exact login, so `cw read` shows its text | none; ask only when the user mentions a bot | `trustedBots` (for example `["my-app[bot]"]`) |
@@ -76,6 +77,7 @@ CI           lint ✓ test ✓ build ✓ release ✗
 Dependencies Dependabot
 Branch       main
 Projects     off · (on → title "demo Development", owner octocat, create new | adopt #N, fields: Status, Priority, seed backlog: no)
+             If seeding, your first goals, one line each (up to 7): <ask>
 Extras       wiki ✗ · default-branch ruleset: <ask — blocks direct pushes, needs admin rights>
              CodeRabbit config ✗ (off · quiet · chill · assertive; needs the CodeRabbit app)
 Labels       plain names (emoji: no)
