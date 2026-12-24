@@ -100,6 +100,8 @@ import {
   trustedApprovers,
   type ScopePolicy,
 } from "./lib/scopepolicy.ts";
+import { localChanges } from "./lib/changedpaths.ts";
+import { scopeDrift, taskFromIssue, type ScopeRequest } from "./lib/drift.ts";
 import { guidance, POLICY_PATH, resolvePolicy } from "./lib/policy.ts";
 import {
   checkLocalPolicy,
@@ -150,6 +152,7 @@ Setup (Phase 0)
   policy pin|check --issue N        note the policy a task starts with; check local changes
   policy refresh --issue N          accept a changed policy; gated
   policy verify-pr --pr N           check a pull request (advisory)
+  scope drift --issue N --data F    hint whether a mid-task request is another task (advisory)
   scope setup --approver LOGIN      name a person who may approve file scopes
   scope plan --issue N --data FILE --out FILE
                                     propose the files an issue may change
@@ -676,7 +679,9 @@ async function cmdPolicy(env: Env, sub: string | undefined): Promise<number> {
     ? "dry-run"
     : next === run
       ? "unchanged"
-      : `${sub}ed`.replace("pined", "pinned");
+      : sub === "pin"
+        ? "pinned"
+        : "refreshed";
   print(env.out, { status, run: next, guidance: rules }, () =>
     [
       `📌 #${issue}: ${status}`,
@@ -711,11 +716,11 @@ function humanPolicy(result: PolicyEvidence): string {
 async function cmdScope(env: Env, sub: string | undefined): Promise<number> {
   if (
     sub === undefined ||
-    !["setup", "plan", "approval-message", "status", "check", "pr-check"].includes(sub)
+    !["setup", "plan", "approval-message", "status", "check", "pr-check", "drift"].includes(sub)
   )
     throw new CutwaterError(
       "USAGE",
-      "Usage: scope setup --approver LOGIN | scope plan --issue N --data FILE --out FILE | scope approval-message --plan FILE --out FILE | scope status --issue N | scope check --issue N [--plan FILE] | scope pr-check --pr N [--issue N]",
+      "Usage: scope setup --approver LOGIN | scope plan --issue N --data FILE --out FILE | scope approval-message --plan FILE --out FILE | scope status --issue N | scope check --issue N [--plan FILE] | scope pr-check --pr N [--issue N] | scope drift --issue N --data FILE",
     );
   if (sub === "approval-message") {
     const policy = readJsonFile(requireFlag(env.args, "plan"));
@@ -763,6 +768,8 @@ async function cmdScope(env: Env, sub: string | undefined): Promise<number> {
     );
     return EXIT.OK;
   }
+
+  if (sub === "drift") return cmdDrift(env, repo);
 
   const strict = boolFlag(env.args, "strict");
   const viewer = await viewerLogin(env.ctx);
@@ -844,6 +851,49 @@ async function cmdScope(env: Env, sub: string | undefined): Promise<number> {
     };
   print(env.out, result, () => humanScope(result));
   return SCOPE_EXIT[result.verdict];
+}
+
+/** `scope drift`: a hint for the interruption table. It decides nothing and writes nothing. */
+async function cmdDrift(env: Env, repo: string): Promise<number> {
+  const issue = intFlag(env.args, "issue");
+  if (issue === null) throw new CutwaterError("USAGE", "scope drift needs --issue N");
+  const input = readJsonFile(requireFlag(env.args, "data")) as Partial<ScopeRequest> | null;
+  const files = input?.files ?? [];
+  if (
+    typeof input?.text !== "string" ||
+    !Array.isArray(files) ||
+    files.some((file) => typeof file !== "string")
+  )
+    throw new CutwaterError(
+      "VALIDATION",
+      'The data must be {"text": "<the request>", "files": ["<path you expect to touch>"]}',
+    );
+  const thread = await readThread(env.ctx, repo, "issue", issue, false, loadTrust(env.root));
+  const body = thread.items[0];
+  const text = body === undefined || body.withheld ? "" : body.text;
+  const approvers = (await trustedApprovers(env.ctx, repo)) ?? [];
+  const approvals = await loadApprovals(env.ctx, repo, issue, approvers);
+  const policy = approvals.conflict ? undefined : approvals.chain.at(-1)?.policy;
+  let known = (policy?.allow ?? []).map((rule) => rule.pattern);
+  if (policy) known.push(...policy.sensitiveExceptions.map((rule) => rule.path));
+  else {
+    const branch = (await repoView(env.ctx, repo))?.defaultBranch;
+    known = branch ? (await localChanges(env.ctx, branch)).changed.map((entry) => entry.path) : [];
+  }
+  const task = { ...taskFromIssue(text), files: known };
+  const report = scopeDrift(task, { text: input.text, files }, policy !== undefined);
+  const comparedWith = policy ? "approved scope" : "files changed so far";
+  print(env.out, { ...report, advisory: true, comparedWith, task }, () =>
+    [
+      `${report.result === "within_scope" ? "🧭" : "⚠️ "} Drift hint for #${issue}: ${report.result} (advisory, compared with the ${comparedWith})`,
+      ...report.signals.map(
+        (signal) => `   ${signal.kind} (${signal.strength}): ${JSON.stringify(signal.detail)}`,
+      ),
+      ...report.missing.map((entry) => `   Missing: ${entry}`),
+      `   ${report.next}`,
+    ].join("\n"),
+  );
+  return EXIT.OK;
 }
 
 function humanScope(result: ScopeResult): string {

@@ -4295,9 +4295,9 @@ var STOP_WORDS = /* @__PURE__ */ new Set([
 function slugWords(title) {
   const ascii = title.normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^\x20-\x7e]/g, " ").toLowerCase();
   const withoutPrefix = ascii.replace(/^\s*\[[^\]]*\]\s*/, "").replace(/^\s*[a-z]+(\([^)]*\))?!?:\s*/, "");
-  const words = withoutPrefix.split(/[^a-z0-9]+/).filter((word) => word !== "");
-  const meaningful = words.filter((word) => !STOP_WORDS.has(word));
-  return (meaningful.length > 0 ? meaningful : words).slice(0, MAX_SLUG_WORDS);
+  const words2 = withoutPrefix.split(/[^a-z0-9]+/).filter((word) => word !== "");
+  const meaningful = words2.filter((word) => !STOP_WORDS.has(word));
+  return (meaningful.length > 0 ? meaningful : words2).slice(0, MAX_SLUG_WORDS);
 }
 function branchName(input) {
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(input.login)) {
@@ -4328,8 +4328,8 @@ function branchName(input) {
     );
   }
   const prefix = `${input.login}/${type}/${input.issue}`;
-  const words = slugWords(input.title);
-  if (words.length === 0) {
+  const words2 = slugWords(input.title);
+  if (words2.length === 0) {
     throw new CutwaterError(
       "USAGE",
       "The title has no ASCII letters or digits to build a branch name from"
@@ -4338,8 +4338,8 @@ function branchName(input) {
   const budget = MAX_BRANCH_LENGTH - prefix.length - 1;
   if (budget < 1)
     throw new CutwaterError("USAGE", "The login and issue number leave no room for a description");
-  while (words.length > 1 && words.join("-").length > budget) words.pop();
-  let slug = words.join("-");
+  while (words2.length > 1 && words2.join("-").length > budget) words2.pop();
+  let slug = words2.join("-");
   if (slug.length > budget) slug = slug.slice(0, budget).replace(/-+$/, "");
   return `${prefix}-${slug}`;
 }
@@ -5272,9 +5272,9 @@ function markerFor(intent) {
 }
 function parseMarker(body) {
   const found = [...body.matchAll(MARKER)];
-  const mentions = body.split("cutwater:issue-intent").length - 1;
+  const mentions2 = body.split("cutwater:issue-intent").length - 1;
   const [match] = found;
-  if (match === void 0 || found.length !== 1 || mentions !== 1) return null;
+  if (match === void 0 || found.length !== 1 || mentions2 !== 1) return null;
   return { repo: match[1] ?? "", id: match[2] ?? "", request: match[3] ?? "" };
 }
 async function journalDir(ctx) {
@@ -6555,6 +6555,116 @@ async function orUnknown(target, check) {
   }
 }
 
+// src/lib/drift.ts
+var SUBSYSTEMS = {
+  authentication: "auth authentication login signin sign-in oauth sso passkey password session".split(" "),
+  billing: "billing invoice invoices payment payments checkout subscription pricing".split(" "),
+  database: "database migration schema sql postgres sqlite orm".split(" "),
+  notifications: "notification notifications email emails sms push webhook webhooks".split(" "),
+  analytics: "analytics telemetry tracking metrics dashboard".split(" "),
+  logging: "logging logger logs sentry".split(" "),
+  theming: "theme themes theming dark-mode darkmode palette".split(" "),
+  localization: "i18n l10n localization translation translations locale".split(" "),
+  search: "search indexing autocomplete".split(" "),
+  deployment: "deploy deployment docker kubernetes terraform infrastructure".split(" "),
+  ci: "ci workflow workflows pipeline actions".split(" "),
+  caching: "cache caching redis".split(" "),
+  permissions: "permission permissions role roles rbac admin".split(" "),
+  documentation: "docs documentation readme wiki".split(" ")
+};
+var SEPARATE = /\b(while (you|we)('| a)?re (there|at it)|unrelated|another (bug|issue|problem|feature|thing)|other (bug|issue|problem)|separately|by the way|btw|(new|different) (feature|project|page|service|tool))\b/i;
+var REPLACES = /\b(instead of (a|an|the|using|building|doing|passwords?|\w+ing)\b|forget (that|this|about)|scrap (that|this|it)|start over|actually,? (make|do|build|use) (it|this|that)?)/i;
+var LARGE = /\b(rewrite|re-?architect|overhaul|migrate|port (it|this|everything)|refactor (the |this )?(whole|entire|all)|everywhere|across the (whole |entire )?(app|codebase|repo|repository|project)|every (page|screen|file|component|module))\b/i;
+var STOP = new Set(
+  "about above after again also and any are because been before being below between both but can could did does doing done down each few for from had has have having here how into its just like make more most need nor not now off once only other our out over own please same should some such than that the their them then there these they this those through too under until use user users very want was way were what when where which while who why will with would you your add new use when shows show".split(
+    " "
+  )
+);
+function words(text) {
+  return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]*/gu) ?? [];
+}
+function terms(text) {
+  return new Set(
+    words(text).flatMap((word) => [word, ...word.split("-")]).filter((word) => word.length > 2 && !STOP.has(word)).map((word) => word.replace(/(ing|ed|es|s)$/, ""))
+  );
+}
+function subsystems(text) {
+  const flat = words(text.replace(/dark mode/gi, "dark-mode").replace(/sign in/gi, "sign-in"));
+  return new Set(
+    Object.entries(SUBSYSTEMS).filter(([, names2]) => names2.some((name) => flat.includes(name))).map(([subsystem]) => subsystem)
+  );
+}
+var COMPANION = /* @__PURE__ */ new Set(["test", "tests", "__tests__", "spec", "docs", "types"]);
+function area(path) {
+  const parts = path.split("/").slice(0, -1);
+  return parts.filter((part) => !part.includes("*")).slice(0, 2).join("/");
+}
+var mentions = (text, name) => {
+  const found = terms(text);
+  return [...terms(name)].some((term) => found.has(term));
+};
+function scopeDrift(task, request, approved) {
+  const missing = [];
+  if (task.goal.trim() === "") missing.push("the issue's goal");
+  if (task.criteria.length === 0) missing.push("the acceptance criteria");
+  if (terms(request.text).size === 0) missing.push("what the user asked for");
+  if (missing.length > 0)
+    return {
+      ...{ result: "insufficient_context", signals: [], missing },
+      next: "Read the issue again or ask the user; do not guess that it fits."
+    };
+  const signals = [];
+  const add = (kind, strength, detail) => signals.push({ kind, strength, detail });
+  const taskText = [task.goal, ...task.criteria].join("\n");
+  if (task.files.length > 0) {
+    if (approved) {
+      const outside = request.files.filter(
+        (file) => !task.files.some((pattern) => matches(pattern, file))
+      );
+      if (outside.length > 0) add("outside-approved-files", "strong", outside.join(", "));
+    }
+    const known = new Set(task.files.map(area));
+    const fresh = new Set(
+      request.files.map(area).filter((dir) => dir !== "" && !known.has(dir)).filter((dir) => !COMPANION.has(dir.split("/")[0] ?? "")).filter((dir) => !mentions(taskText, dir.split("/").at(-1) ?? ""))
+    );
+    if (fresh.size > 0) add("new-area", fresh.size > 1 ? "strong" : "weak", [...fresh].join(", "));
+  }
+  const have = subsystems(`${taskText}
+${task.files.join(" ").replace(/[/.*]/g, " ")}`);
+  const added = [...subsystems(request.text)].filter((name) => !have.has(name));
+  if (added.length > 0) add("new-subsystem", "strong", added.join(", "));
+  const phrase = (pattern) => pattern.exec(request.text)?.[0] ?? null;
+  const separate = phrase(SEPARATE);
+  if (separate) add("separate-work-wording", "strong", `"${separate}"`);
+  const large = phrase(LARGE);
+  if (large) add("large-change", "strong", `"${large}"`);
+  const replaces = phrase(REPLACES);
+  if (replaces) add("replaces-outcome", "weak", `"${replaces}"`);
+  const shared = [...terms(request.text)].some((term) => terms(taskText).has(term));
+  if (!shared) add("no-shared-terms", "weak", "the request shares no word with the issue");
+  const drift2 = signals.some((signal) => signal.strength === "strong") || signals.length > 1;
+  return {
+    result: drift2 ? "possible_scope_drift" : "within_scope",
+    ...{ signals, missing },
+    next: drift2 ? "Tell the user what does not match, and ask: change this issue, or open a separate one?" : "No sign of another task. Still classify it with the interruption table."
+  };
+}
+function taskFromIssue(body) {
+  const sections = /* @__PURE__ */ new Map();
+  let name = "";
+  for (const line of body.split(/\r?\n/)) {
+    const heading = /^#{2,3} +(.+?) *#*$/.exec(line);
+    if (heading) name = (heading[1] ?? "").toLowerCase();
+    else sections.set(name, `${sections.get(name) ?? ""}${line}
+`);
+  }
+  const pick = (...names2) => names2.map((key) => sections.get(key)?.trim() ?? "").find((text) => text !== "") ?? "";
+  return {
+    goal: pick("goal", "problem", "expected behavior", "summary"),
+    criteria: pick("acceptance criteria", "expected behavior").split("\n").map((line) => line.replace(/^\s*[-*] (\[[ xX]\] )?/, "").trim()).filter((line) => line !== "")
+  };
+}
+
 // src/lib/policy.ts
 import { Buffer as Buffer2 } from "node:buffer";
 import { createHash as createHash4 } from "node:crypto";
@@ -7030,6 +7140,7 @@ Setup (Phase 0)
   policy pin|check --issue N        note the policy a task starts with; check local changes
   policy refresh --issue N          accept a changed policy; gated
   policy verify-pr --pr N           check a pull request (advisory)
+  scope drift --issue N --data F    hint whether a mid-task request is another task (advisory)
   scope setup --approver LOGIN      name a person who may approve file scopes
   scope plan --issue N --data FILE --out FILE
                                     propose the files an issue may change
@@ -7510,7 +7621,7 @@ async function cmdPolicy(env, sub) {
     }
   }
   const next = run3 === null || stale !== null ? await recordRun(env.ctx, repo, issue, run3, snapshot, now()) : run3;
-  const status2 = env.ctx.dryRun ? "dry-run" : next === run3 ? "unchanged" : `${sub}ed`.replace("pined", "pinned");
+  const status2 = env.ctx.dryRun ? "dry-run" : next === run3 ? "unchanged" : sub === "pin" ? "pinned" : "refreshed";
   print(
     env.out,
     { status: status2, run: next, guidance: rules },
@@ -7538,10 +7649,10 @@ function humanPolicy(result) {
   ].join("\n");
 }
 async function cmdScope(env, sub) {
-  if (sub === void 0 || !["setup", "plan", "approval-message", "status", "check", "pr-check"].includes(sub))
+  if (sub === void 0 || !["setup", "plan", "approval-message", "status", "check", "pr-check", "drift"].includes(sub))
     throw new CutwaterError(
       "USAGE",
-      "Usage: scope setup --approver LOGIN | scope plan --issue N --data FILE --out FILE | scope approval-message --plan FILE --out FILE | scope status --issue N | scope check --issue N [--plan FILE] | scope pr-check --pr N [--issue N]"
+      "Usage: scope setup --approver LOGIN | scope plan --issue N --data FILE --out FILE | scope approval-message --plan FILE --out FILE | scope status --issue N | scope check --issue N [--plan FILE] | scope pr-check --pr N [--issue N] | scope drift --issue N --data FILE"
     );
   if (sub === "approval-message") {
     const policy = readJsonFile(requireFlag(env.args, "plan"));
@@ -7592,6 +7703,7 @@ async function cmdScope(env, sub) {
     );
     return EXIT.OK;
   }
+  if (sub === "drift") return cmdDrift(env, repo);
   const strict = boolFlag(env.args, "strict");
   const viewer = await viewerLogin(env.ctx);
   const issue = intFlag(env.args, "issue");
@@ -7677,6 +7789,45 @@ async function cmdScope(env, sub) {
     };
   print(env.out, result, () => humanScope(result));
   return SCOPE_EXIT[result.verdict];
+}
+async function cmdDrift(env, repo) {
+  const issue = intFlag(env.args, "issue");
+  if (issue === null) throw new CutwaterError("USAGE", "scope drift needs --issue N");
+  const input = readJsonFile(requireFlag(env.args, "data"));
+  const files = input?.files ?? [];
+  if (typeof input?.text !== "string" || !Array.isArray(files) || files.some((file) => typeof file !== "string"))
+    throw new CutwaterError(
+      "VALIDATION",
+      'The data must be {"text": "<the request>", "files": ["<path you expect to touch>"]}'
+    );
+  const thread = await readThread(env.ctx, repo, "issue", issue, false, loadTrust(env.root));
+  const body = thread.items[0];
+  const text = body === void 0 || body.withheld ? "" : body.text;
+  const approvers = await trustedApprovers(env.ctx, repo) ?? [];
+  const approvals2 = await loadApprovals(env.ctx, repo, issue, approvers);
+  const policy = approvals2.conflict ? void 0 : approvals2.chain.at(-1)?.policy;
+  let known = (policy?.allow ?? []).map((rule) => rule.pattern);
+  if (policy) known.push(...policy.sensitiveExceptions.map((rule) => rule.path));
+  else {
+    const branch = (await repoView(env.ctx, repo))?.defaultBranch;
+    known = branch ? (await localChanges(env.ctx, branch)).changed.map((entry) => entry.path) : [];
+  }
+  const task = { ...taskFromIssue(text), files: known };
+  const report = scopeDrift(task, { text: input.text, files }, policy !== void 0);
+  const comparedWith = policy ? "approved scope" : "files changed so far";
+  print(
+    env.out,
+    { ...report, advisory: true, comparedWith, task },
+    () => [
+      `${report.result === "within_scope" ? "🧭" : "⚠️ "} Drift hint for #${issue}: ${report.result} (advisory, compared with the ${comparedWith})`,
+      ...report.signals.map(
+        (signal) => `   ${signal.kind} (${signal.strength}): ${JSON.stringify(signal.detail)}`
+      ),
+      ...report.missing.map((entry) => `   Missing: ${entry}`),
+      `   ${report.next}`
+    ].join("\n")
+  );
+  return EXIT.OK;
 }
 function humanScope(result) {
   const allowed = result.paths.filter((path) => path.allowed).length;

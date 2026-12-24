@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { writeFiles } from "../helpers.ts";
@@ -64,4 +64,25 @@ test("cw scope: setup, plan, approval, check, and strict is refused", () => {
   assert.equal(check("--strict").code, 3);
   assert.match(w.cli(["scope", "status", "--issue", "42"]).stdout, /revision 1/);
   assert.equal(writes(), before);
+});
+
+test("cw scope drift reports signals, exits 0 and writes nothing", () => {
+  const w = world({ files: { "a.txt": "a" } });
+  const body = "## Goal\n\nUsers see lists.\n\n## Acceptance criteria\n\n- [ ] Shows lists\n";
+  w.setState((state) => {
+    const repo = state.repos["octocat/demo"];
+    assert.ok(repo);
+    const author = { user: { login: "octocat" }, author_association: "OWNER" };
+    const issue = { number: 1, title: "Lists", state: "open", html_url: "", labels: [], body };
+    repo.threads = { 1: { issue: { ...issue, ...author }, comments: [] } };
+  });
+  const before = w.state().calls.filter((args) => MUTATING(args)).length;
+  const data = join(w.root, "..", `drift-${process.pid}.json`);
+  writeFileSync(data, JSON.stringify({ text: "Add a dark mode toggle", files: [] }));
+  const result = w.cli(["scope", "drift", "--issue", "1", "--data", data, "--json"]);
+  rmSync(data);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout) as { result: string; advisory: boolean };
+  assert.deepEqual([report.result, report.advisory], ["possible_scope_drift", true]);
+  assert.equal(w.state().calls.filter((args) => MUTATING(args)).length, before);
 });
