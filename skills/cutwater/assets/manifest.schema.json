@@ -152,6 +152,23 @@
         }
       }
     },
+    "scopeGuard": {
+      "type": "object",
+      "description": "v2. People who may approve a file scope. Read from the default branch only.",
+      "additionalProperties": false,
+      "required": ["approvers"],
+      "properties": {
+        "approvers": {
+          "type": "array", "minItems": 1, "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["login", "id"],
+            "properties": { "login": { "type": "string" }, "id": { "type": "integer" } }
+          }
+        }
+      }
+    },
     "mergeGuard": {
       "type": "object",
       "description": "v2. The human-only merge guard, as last verified live.",
@@ -192,5 +209,5 @@
       }
     }
   },
-  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "anyOf": [{ "required": ["project"] }, { "required": ["bot"] }, { "required": ["mergeGuard"] }] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }, { "required": ["identity"] }] } }} }}]
+  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "anyOf": [{ "required": ["project"] }, { "required": ["bot"] }, { "required": ["mergeGuard"] }, { "required": ["scopeGuard"] }] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }, { "required": ["identity"] }] } }} }}]
 }
