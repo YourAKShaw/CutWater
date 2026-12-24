@@ -40,6 +40,8 @@ export interface ProjectAnswers {
   owner: string;
   fields: ProjectField[];
   seed: boolean;
+  /** "issues" (default) keeps one card per task; "issues+prs" adds a card per PR too. */
+  items?: "issues" | "issues+prs";
 }
 
 /** An existing Project linked to the repository, found by `cw defaults`. */
@@ -269,13 +271,15 @@ function projectProblems(value: unknown, repo: unknown): string[] {
     return ["project must be an object"];
   const p = value as Record<string, unknown>;
   const problems: string[] = [];
-  const known = ["enabled", "mode", "number", "title", "owner", "fields", "seed"];
+  const known = ["enabled", "mode", "number", "title", "owner", "fields", "seed", "items"];
   for (const key of Object.keys(p))
     if (!known.includes(key)) problems.push(`project.${key} is not a known field`);
   for (const key of ["enabled", "seed"])
     if (typeof p[key] !== "boolean") problems.push(`project.${key} must be true or false`);
   if (!oneOf(p.mode, ["create", "adopt"] as const))
     problems.push('project.mode must be "create" or "adopt"');
+  if (p.items !== undefined && !oneOf(p.items, ["issues", "issues+prs"] as const))
+    problems.push('project.items must be "issues" or "issues+prs"');
   if (p.number !== undefined && (!Number.isInteger(p.number) || (p.number as number) < 1))
     problems.push("project.number must be a positive integer");
   if (p.mode === "adopt" && p.number === undefined)

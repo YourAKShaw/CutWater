@@ -378,6 +378,7 @@ function detect(root) {
 
 // src/lib/graphql.ts
 var projectPinned = (variables, scope) => typeof variables.id === "string" && scope.projectIds.has(variables.id) ? null : "the Project is not verified as the pinned owner's";
+var repoPinned = (variables, scope) => scope.pinnedRepo !== null && `${String(variables.owner)}/${String(variables.name)}`.toLowerCase() === scope.pinnedRepo.toLowerCase() ? null : `this run is pinned to ${scope.pinnedRepo ?? "no repository"}`;
 var GRAPHQL = {
   /** Fields with their data type; `gh project field-list` reports neither type nor color. */
   projectFields: {
@@ -390,6 +391,12 @@ var GRAPHQL = {
     write: true,
     document: "mutation CutwaterFieldOptions($fieldId:ID!,$options:[ProjectV2SingleSelectFieldOptionInput!]!){updateProjectV2Field(input:{fieldId:$fieldId,singleSelectOptions:$options}){projectV2Field{... on ProjectV2SingleSelectField{id options{id name}}}}}",
     refuse: (variables, scope) => typeof variables.fieldId === "string" && scope.projectFieldIds.has(variables.fieldId) ? null : "the field is not verified as part of the pinned owner's Project"
+  },
+  /** One issue or PR: its labels, state, board values, and the issues a PR closes. */
+  threadItem: {
+    write: false,
+    document: "query CutwaterThreadItem($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){__typename ... on Issue{number url state labels(first:100){nodes{name}} projectItems(first:50,includeArchived:false){nodes{id project{id} fieldValues(first:50){nodes{... on ProjectV2ItemFieldSingleSelectValue{optionId name field{... on ProjectV2SingleSelectField{id}}}}}}}} ... on PullRequest{number url state isDraft labels(first:100){nodes{name}} projectItems(first:50,includeArchived:false){nodes{id project{id} fieldValues(first:50){nodes{... on ProjectV2ItemFieldSingleSelectValue{optionId name field{... on ProjectV2SingleSelectField{id}}}}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}",
+    refuse: repoPinned
   }
 };
 function operationOf(body) {
@@ -1514,13 +1521,15 @@ function projectProblems(value, repo) {
     return ["project must be an object"];
   const p = value;
   const problems = [];
-  const known = ["enabled", "mode", "number", "title", "owner", "fields", "seed"];
+  const known = ["enabled", "mode", "number", "title", "owner", "fields", "seed", "items"];
   for (const key of Object.keys(p))
     if (!known.includes(key)) problems.push(`project.${key} is not a known field`);
   for (const key of ["enabled", "seed"])
     if (typeof p[key] !== "boolean") problems.push(`project.${key} must be true or false`);
   if (!oneOf(p.mode, ["create", "adopt"]))
     problems.push('project.mode must be "create" or "adopt"');
+  if (p.items !== void 0 && !oneOf(p.items, ["issues", "issues+prs"]))
+    problems.push('project.items must be "issues" or "issues+prs"');
   if (p.number !== void 0 && (!Number.isInteger(p.number) || p.number < 1))
     problems.push("project.number must be a positive integer");
   if (p.mode === "adopt" && p.number === void 0)
@@ -1594,6 +1603,7 @@ var MANIFEST_SCHEMA_URL = "https://raw.githubusercontent.com/YourAKShaw/CutWater
 var RULESET_NAME = "cutwater-default-branch";
 
 // src/lib/manifest.ts
+var PROJECT_ITEMS = ["issues", "issues+prs"];
 var STATUS_OPTIONS = ["todo", "inProgress", "inReview", "blocked", "done"];
 var PRIORITY_OPTIONS = ["p0", "p1", "p2", "p3"];
 var ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
@@ -1720,7 +1730,7 @@ function validateProjectChoice(value) {
   if (!isObject(value)) return ["choices.project must be an object"];
   const errors = [];
   for (const key of Object.keys(value)) {
-    if (!["enabled", "mode", "title", "fields", "seed"].includes(key))
+    if (!["enabled", "mode", "title", "fields", "seed", "items"].includes(key))
       errors.push(`unknown choices.project property "${key}"`);
   }
   for (const key of ["enabled", "seed"])
@@ -1728,6 +1738,8 @@ function validateProjectChoice(value) {
   if (value.mode !== "create" && value.mode !== "adopt")
     errors.push("choices.project.mode must be create or adopt");
   if (typeof value.title !== "string") errors.push("choices.project.title must be a string");
+  if ("items" in value && !PROJECT_ITEMS.includes(value.items))
+    errors.push(`choices.project.items must be one of: ${PROJECT_ITEMS.join(", ")}`);
   if (!Array.isArray(value.fields) || !value.fields.every((field) => typeof field === "string") || new Set(value.fields).size !== value.fields.length) {
     errors.push("choices.project.fields must be a list of distinct names");
   }
@@ -1862,7 +1874,8 @@ function buildManifest(input) {
       mode: fromAnswers.mode,
       title: fromAnswers.title,
       fields: [...fromAnswers.fields],
-      seed: fromAnswers.seed
+      seed: fromAnswers.seed,
+      ...fromAnswers.items === void 0 || fromAnswers.items === "issues" ? {} : { items: fromAnswers.items }
     } : migrateProjectChoice({
       ...choices,
       ...input.previous?.choices.project ? { project: input.previous.choices.project } : {}
@@ -5058,10 +5071,150 @@ function computePlan(input) {
   };
 }
 
+// src/lib/sync.ts
+var hasLabel = (labels, name) => labels.some((label) => label === name || label.endsWith(` ${name}`));
+function statusFor(item, whenUnlabelled = "todo") {
+  if (item.closed) return "done";
+  if (hasLabel(item.labels, "status: blocked")) return "blocked";
+  if (hasLabel(item.labels, "status: needs-review")) return "inReview";
+  if (hasLabel(item.labels, "status: in-progress")) return "inProgress";
+  return whenUnlabelled;
+}
+function priorityFor(labels) {
+  const found = ["p0", "p1", "p2", "p3"].filter(
+    (p) => hasLabel(labels, `priority: ${p}`)
+  );
+  return found.length === 1 ? found[0] ?? null : null;
+}
+function valueOf(item, fieldId) {
+  const value = item.fieldValues.nodes.find((node) => node.field?.id === fieldId);
+  return value?.optionId === void 0 ? null : { id: value.optionId, name: value.name ?? "" };
+}
+var skipped = (reason2, fix) => ({
+  ...{ status: "skipped", items: [], reason: reason2, fix }
+});
+async function syncProject(ctx, repo, manifest, opts) {
+  const project = manifest?.project;
+  if (project === void 0)
+    return skipped(
+      "this repository has no recorded Project",
+      manifest?.choices.project?.enabled === true ? "run `cw plan`, then `cw project ensure`" : "nothing to do: Projects are off"
+    );
+  try {
+    await verifyBoard(ctx, project);
+    const thread = await readThreadItem(ctx, repo, opts.number);
+    if (thread.__typename === "PullRequest" !== (opts.kind === "pr"))
+      return skipped(
+        `#${opts.number} is not ${opts.kind === "pr" ? "a PR" : "an issue"}`,
+        "check the number"
+      );
+    const targets = [];
+    if (opts.kind === "issue" || manifest?.choices.project?.items === "issues+prs")
+      targets.push(thread);
+    for (const ref of thread.closingIssuesReferences?.nodes ?? [])
+      if (ref.repository.nameWithOwner.toLowerCase() === repo.toLowerCase())
+        targets.push(await readThreadItem(ctx, repo, ref.number));
+    if (targets.length === 0)
+      return skipped(
+        `PR #${opts.number} closes no issue of this repository`,
+        "run `cw project sync --issue <n>`"
+      );
+    const items = [];
+    for (const target of targets) items.push(await syncItem(ctx, project, target, opts));
+    const results = items.flatMap((item) => item.fields.map((field) => field.result));
+    const drift2 = results.includes("drift");
+    return {
+      status: drift2 ? "drift" : items.some((item) => item.added) || results.some((r) => r === "set" || r === "planned") ? "synced" : "unchanged",
+      items,
+      reason: drift2 ? "someone moved the card on the board; it was left as it is" : null,
+      fix: drift2 ? "ask the user: change the label to match the board, or re-run with --label-changed to move the card" : null
+    };
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    return skipped(
+      error.message,
+      error.code === "NOT_FOUND" || error.code === "CONFLICT" ? "run `cw audit`" : error.remediation
+    );
+  }
+}
+async function verifyBoard(ctx, project) {
+  const view = await ghJson(ctx, [
+    ...["project", "view", String(project.number), "--owner", project.owner, "--format", "json"]
+  ]);
+  if (view.id !== project.id || view.closed)
+    throw new CutwaterError(
+      "CONFLICT",
+      `Project #${project.number} is ${view.closed ? "closed" : "not the recorded board"}`
+    );
+  ctx.projectIds.add(project.id);
+}
+async function readThreadItem(ctx, repo, number) {
+  const [owner, name] = repo.split("/");
+  const data = await graphql(
+    ctx,
+    "threadItem",
+    { owner, name, number }
+  );
+  const thread = data?.repository?.issueOrPullRequest;
+  if (!thread) throw new CutwaterError("VALIDATION", `#${number} does not exist in ${repo}`);
+  return thread;
+}
+async function syncItem(ctx, project, thread, opts) {
+  const isPr = thread.__typename === "PullRequest";
+  const labels = thread.labels.nodes.map((label) => label.name);
+  const existing = thread.projectItems.nodes.find((item) => item.project.id === project.id) ?? null;
+  let itemId = existing?.id ?? null;
+  if (itemId === null) {
+    const added = await gh(ctx, [
+      ...["project", "item-add", String(project.number), "--owner", project.owner],
+      ...["--url", thread.url, "--format", "json"]
+    ]);
+    itemId = ctx.dryRun ? "<new item>" : JSON.parse(added.stdout).id;
+  }
+  const outcome2 = {
+    number: thread.number,
+    kind: isPr ? "pr" : "issue",
+    added: existing === null,
+    fields: []
+  };
+  const projectField = async (field, stored, key, name) => {
+    if (stored === void 0) return;
+    const from = existing === null ? null : valueOf(existing, stored.id);
+    const target = stored.options[key];
+    const add = (result) => outcome2.fields.push({ field, result, from: from?.name ?? null, to: name });
+    if (target === void 0) return add("no-option");
+    if (from?.id === target) return add("unchanged");
+    if (from !== null && !opts.labelChanged) return add("drift");
+    await gh(ctx, [
+      ...["project", "item-edit", "--id", itemId, "--project-id", project.id],
+      ...["--field-id", stored.id, "--single-select-option-id", target, "--format", "json"]
+    ]);
+    add(ctx.dryRun ? "planned" : "set");
+  };
+  const status2 = statusFor(
+    { closed: thread.state !== "OPEN", labels },
+    isPr ? thread.isDraft === true ? "inProgress" : "inReview" : "todo"
+  );
+  await projectField("Status", project.fields.status, status2, optionName("status", status2));
+  const priority = priorityFor(labels);
+  if (priority !== null)
+    await projectField(
+      "Priority",
+      project.fields.priority,
+      priority,
+      optionName("priority", priority)
+    );
+  return outcome2;
+}
+function optionName(field, key) {
+  return FIELD_SPECS[field].options.find(([k]) => k === key)?.[1] ?? key;
+}
+
 // src/cli.ts
 var BOOLEANS = /* @__PURE__ */ new Set([
   "include-untrusted",
   "force-new",
+  "label-changed",
   "json",
   "dry-run",
   "offline",
@@ -5085,6 +5238,8 @@ Setup (Phase 0)
                                     apply a plan; gated entries need explicit ids
   project ensure --plan FILE [--yes ID,ID] [--dry-run]
                                     create or adopt the planned Project; gated
+  project sync --issue N | --pr N [--label-changed]
+                                    put the task on the board; best-effort, exits 0
   labels sync [--emoji] [--dry-run] create or update the standard labels
   ruleset status | ruleset ensure [--yes ruleset] [--dry-run]
   manifest validate | manifest write --answers FILE [--dry-run]
@@ -5422,9 +5577,53 @@ $ ${outcome2.command.join(" ")}` : `🛡️  Ruleset ${outcome2.action}${outcome
   );
   return outcome2.action === "needs-confirmation" ? EXIT.NEEDS_CONFIRMATION : EXIT.OK;
 }
+async function cmdProjectSync(env) {
+  const issue = intFlag(env.args, "issue");
+  const pr = intFlag(env.args, "pr");
+  const number = issue ?? pr;
+  if (number === null || issue !== null && pr !== null)
+    throw new CutwaterError("USAGE", "Usage: project sync --issue N | --pr N [--label-changed]");
+  let result;
+  try {
+    await requireAuth(env);
+    const { repo } = await pinned(env, { requireRepo: true });
+    result = await syncProject(env.ctx, repo, readManifest(env.root).manifest, {
+      number,
+      kind: issue === null ? "pr" : "issue",
+      labelChanged: boolFlag(env.args, "label-changed")
+    });
+  } catch (error) {
+    if (!(error instanceof CutwaterError)) throw error;
+    result = { status: "skipped", items: [], reason: error.message, fix: error.remediation };
+  }
+  print(env.out, result, () => humanSync(result));
+  return EXIT.OK;
+}
+function humanSync(result) {
+  if (result.status === "skipped")
+    return `⚠️  Project sync skipped: ${result.reason} — fix: ${result.fix}`;
+  const lines = result.items.flatMap((item) => [
+    `${result.status === "drift" ? "⚠️ " : "📋"} #${item.number}${item.added ? " added to the board" : ""}`,
+    ...item.fields.map((f) => {
+      const was = f.from === null ? "empty" : f.from;
+      if (f.result === "unchanged") return `   ${f.field}: ${f.to} (unchanged)`;
+      if (f.result === "no-option")
+        return `   ${f.field}: left as ${was}; the board has no option ${f.to}`;
+      if (f.result === "drift")
+        return `   ${f.field}: the board says ${was}, the labels say ${f.to}; not overwritten`;
+      return `   ${f.field}: ${was} → ${f.to}${f.result === "planned" ? " (dry run)" : ""}`;
+    })
+  ]);
+  if (result.reason) lines.push(`   ${result.reason} — ${result.fix}`);
+  return lines.join("\n");
+}
 async function cmdProject(env, sub) {
+  if (sub === "sync") return cmdProjectSync(env);
   if (sub !== "ensure")
-    throw new CutwaterError("USAGE", "Usage: project ensure --plan FILE [--yes IDS] [--dry-run]");
+    throw new CutwaterError(
+      "USAGE",
+      "Usage: project ensure --plan FILE [--yes IDS] [--dry-run] | project sync --issue N | --pr N [--label-changed]"
+    );
   const plan = validatePlan(readJsonFile(requireFlag(env.args, "plan")));
   const { manifest } = readManifest(env.root);
   if (manifest === null)

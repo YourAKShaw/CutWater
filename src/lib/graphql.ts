@@ -25,6 +25,13 @@ const projectPinned: Operation["refuse"] = (variables, scope) =>
     ? null
     : "the Project is not verified as the pinned owner's";
 
+const repoPinned: Operation["refuse"] = (variables, scope) =>
+  scope.pinnedRepo !== null &&
+  `${String(variables.owner)}/${String(variables.name)}`.toLowerCase() ===
+    scope.pinnedRepo.toLowerCase()
+    ? null
+    : `this run is pinned to ${scope.pinnedRepo ?? "no repository"}`;
+
 export const GRAPHQL = {
   /** Fields with their data type; `gh project field-list` reports neither type nor color. */
   projectFields: {
@@ -42,6 +49,13 @@ export const GRAPHQL = {
       typeof variables.fieldId === "string" && scope.projectFieldIds.has(variables.fieldId)
         ? null
         : "the field is not verified as part of the pinned owner's Project",
+  },
+  /** One issue or PR: its labels, state, board values, and the issues a PR closes. */
+  threadItem: {
+    write: false,
+    document:
+      "query CutwaterThreadItem($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){__typename ... on Issue{number url state labels(first:100){nodes{name}} projectItems(first:50,includeArchived:false){nodes{id project{id} fieldValues(first:50){nodes{... on ProjectV2ItemFieldSingleSelectValue{optionId name field{... on ProjectV2SingleSelectField{id}}}}}}}} ... on PullRequest{number url state isDraft labels(first:100){nodes{name}} projectItems(first:50,includeArchived:false){nodes{id project{id} fieldValues(first:50){nodes{... on ProjectV2ItemFieldSingleSelectValue{optionId name field{... on ProjectV2SingleSelectField{id}}}}}}} closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}}}}}",
+    refuse: repoPinned,
   },
 } satisfies Record<string, Operation>;
 

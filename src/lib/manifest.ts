@@ -26,7 +26,11 @@ export interface ProjectChoice {
   title: string;
   fields: string[];
   seed: boolean;
+  /** Which cards the board holds; missing means "issues", one card per task. */
+  items?: (typeof PROJECT_ITEMS)[number];
 }
+
+export const PROJECT_ITEMS = ["issues", "issues+prs"] as const;
 
 export const STATUS_OPTIONS = ["todo", "inProgress", "inReview", "blocked", "done"] as const;
 export const PRIORITY_OPTIONS = ["p0", "p1", "p2", "p3"] as const;
@@ -258,7 +262,7 @@ function validateProjectChoice(value: unknown): string[] {
   if (!isObject(value)) return ["choices.project must be an object"];
   const errors: string[] = [];
   for (const key of Object.keys(value)) {
-    if (!["enabled", "mode", "title", "fields", "seed"].includes(key))
+    if (!["enabled", "mode", "title", "fields", "seed", "items"].includes(key))
       errors.push(`unknown choices.project property "${key}"`);
   }
   for (const key of ["enabled", "seed"])
@@ -266,6 +270,8 @@ function validateProjectChoice(value: unknown): string[] {
   if (value.mode !== "create" && value.mode !== "adopt")
     errors.push("choices.project.mode must be create or adopt");
   if (typeof value.title !== "string") errors.push("choices.project.title must be a string");
+  if ("items" in value && !(PROJECT_ITEMS as readonly unknown[]).includes(value.items))
+    errors.push(`choices.project.items must be one of: ${PROJECT_ITEMS.join(", ")}`);
   if (
     !Array.isArray(value.fields) ||
     !value.fields.every((field) => typeof field === "string") ||
@@ -445,6 +451,9 @@ export function buildManifest(input: BuildManifestInput): { manifest: Manifest; 
           title: fromAnswers.title,
           fields: [...fromAnswers.fields],
           seed: fromAnswers.seed,
+          ...(fromAnswers.items === undefined || fromAnswers.items === "issues"
+            ? {}
+            : { items: fromAnswers.items }),
         }
       : migrateProjectChoice({
           ...choices,
