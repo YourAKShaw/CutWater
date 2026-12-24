@@ -10,7 +10,7 @@ import { CutwaterError } from "./errors.ts";
 import { gh, ghJson, type ExecContext } from "./exec.ts";
 import { listLabels } from "./labels.ts";
 import { scanSecrets } from "./secrets.ts";
-import { lintTitle } from "./title.ts";
+import { lintTitle, type Tracker } from "./title.ts";
 
 export const PRIORITIES = ["p0", "p1", "p2", "p3"] as const;
 export const ISSUE_STATUSES = ["in-progress", "blocked", "none"] as const;
@@ -27,6 +27,9 @@ export interface IssueRequest {
   status: string;
   /** Login to assign, or null for nobody. */
   assignee: string | null;
+  /** The repository's recorded tracker, for the ticket in the title. */
+  tracker?: Tracker | undefined;
+  trackerKey?: string | undefined;
 }
 
 export interface Milestone {
@@ -118,7 +121,11 @@ export async function prepareIssue(
       `Unknown status "${request.status}".`,
       `Pass --status with one of: ${ISSUE_STATUSES.join(", ")}.`,
     );
-  const lint = lintTitle(request.title, { labelType: type });
+  const lint = lintTitle(request.title, {
+    labelType: type,
+    ...(request.tracker === undefined ? {} : { tracker: request.tracker }),
+    trackerKey: request.trackerKey ?? null,
+  });
   if (!lint.valid)
     throw invalid(
       `The title breaks the convention: ${lint.errors.map((e) => e.message).join(" ")}`,

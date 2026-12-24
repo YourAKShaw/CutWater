@@ -34,6 +34,14 @@
         "copyrightHolder": { "type": "string" },
         "maintainer": { "type": "string" },
         "securityContact": { "type": "string" },
+        "tracker": {
+          "enum": ["none", "entalpa", "jira", "linear"],
+          "description": "v2. External tracker that issue titles link to. Missing means none."
+        },
+        "trackerKey": {
+          "type": "string", "pattern": "^[A-Z][A-Z0-9]{0,9}$",
+          "description": "v2. Project key of a jira or linear tracker, such as ABC."
+        },
         "trustedBots": {
           "type": "array", "uniqueItems": true, "minItems": 1,
           "description": "v2. The maintainer's own GitHub App bots, whose text cw read shows like a collaborator's.",
@@ -139,5 +147,5 @@
       }
     }
   },
-  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "required": ["project"] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }] } }} }}]
+  "allOf": [{ "if": { "properties": { "schemaVersion": { "const": 1 } }}, "then": { "not": { "required": ["project"] }, "properties": { "choices": { "required": ["projectsBoard"], "not": { "anyOf": [{ "required": ["project"] }, { "required": ["trustedBots"] }, { "required": ["trustedReviewers"] }, { "required": ["tracker"] }, { "required": ["trackerKey"] }] } }} }}]
 }

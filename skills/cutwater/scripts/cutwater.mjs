@@ -918,6 +918,348 @@ async function applyLabels(ctx, repo, labels) {
   }
 }
 
+// src/lib/commitlint.ts
+var COMMIT_TYPES = [
+  "feat",
+  "fix",
+  "docs",
+  "style",
+  "refactor",
+  "perf",
+  "test",
+  "build",
+  "ci",
+  "chore",
+  "revert"
+];
+var HEADER = /^(?<type>[A-Za-z]+)(?:\((?<scope>[^()]*)\))?(?<bang>!)?: (?<subject>.*)$/;
+var SHORTCODE = /^:[a-z0-9_+-]+:\s+/;
+var UNICODE_EMOJI = new RegExp("^(?:\\p{Extended_Pictographic}|\\p{Emoji_Presentation})(?:\\uFE0F|\\u200D|\\p{Extended_Pictographic})*\\s+", "u");
+var LEADING_EMOJI = new RegExp("^(?::[a-z0-9_+-]+:|\\p{Extended_Pictographic})", "u");
+function stripGitmoji(subject) {
+  const match = SHORTCODE.exec(subject) ?? UNICODE_EMOJI.exec(subject);
+  if (!match) return { emoji: null, text: subject };
+  return { emoji: match[0].trim(), text: subject.slice(match[0].length) };
+}
+function lintCommit(raw, opts = {}) {
+  const types = opts.types ?? COMMIT_TYPES;
+  const maxHeader = opts.maxHeader ?? 100;
+  const errors = [];
+  const warnings = [];
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n").filter((line) => !line.startsWith("# ") && line !== "#");
+  while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
+  const header = lines[0] ?? "";
+  const result = {
+    valid: false,
+    header,
+    type: null,
+    scope: null,
+    breaking: false,
+    errors,
+    warnings
+  };
+  if (header.trim() === "") {
+    errors.push({ rule: "header-empty", message: "The commit message is empty." });
+    return result;
+  }
+  if (/^Merge /.test(header)) {
+    errors.push({ rule: "merge-commit", message: "cutwater never creates merge commits." });
+    return result;
+  }
+  const match = HEADER.exec(header);
+  if (!match?.groups) {
+    if (/^\[[^\]]*\]\s*[a-z]+(\([^)]*\))?!?:/i.test(header)) {
+      errors.push({
+        rule: "ticket-position",
+        message: "Tracker keys never go in a commit header; move it to a `Refs: KEY-123` footer."
+      });
+      return result;
+    }
+    const hint = LEADING_EMOJI.test(header) ? " Put the emoji after the colon: `feat(scope): :sparkles: subject`." : " Expected `type(scope): subject`.";
+    errors.push({ rule: "header-format", message: `Header is not a Conventional Commit.${hint}` });
+    return result;
+  }
+  const { type = "", scope, bang, subject = "" } = match.groups;
+  result.type = type;
+  result.scope = scope ?? null;
+  if (type !== type.toLowerCase()) {
+    errors.push({ rule: "type-case", message: `Type "${type}" must be lower case.` });
+  }
+  if (!types.includes(type.toLowerCase())) {
+    errors.push({
+      rule: "type-enum",
+      message: `Type "${type}" must be one of: ${types.join(", ")}.`
+    });
+  }
+  if (scope !== void 0) {
+    if (scope.trim() === "")
+      errors.push({ rule: "scope-empty", message: "Scope parentheses are empty." });
+    else if (!/^[a-z0-9][a-z0-9._/-]*$/.test(scope)) {
+      errors.push({
+        rule: "scope-case",
+        message: `Scope "${scope}" must be lower-case kebab-case.`
+      });
+    }
+  }
+  const { text } = stripGitmoji(subject);
+  if (text.trim() === "") {
+    errors.push({ rule: "subject-empty", message: "The subject is empty." });
+  } else {
+    if (/\.$/.test(text))
+      errors.push({ rule: "subject-full-stop", message: "Do not end the subject with a period." });
+    if (/^[A-Z][a-z]/.test(text)) {
+      warnings.push({
+        rule: "subject-case",
+        message: "Start the subject with a lower-case imperative verb."
+      });
+    }
+    if (text !== text.trimStart())
+      errors.push({
+        rule: "subject-whitespace",
+        message: "Remove the extra space before the subject."
+      });
+  }
+  if (header.length > maxHeader) {
+    errors.push({
+      rule: "header-max-length",
+      message: `Header is ${header.length} characters; the limit is ${maxHeader}.`
+    });
+  } else if (header.length > 72) {
+    warnings.push({
+      rule: "header-length",
+      message: `Header is ${header.length} characters; keep it at 72 or fewer.`
+    });
+  }
+  if (lines.length > 1 && (lines[1] ?? "").trim() !== "") {
+    errors.push({
+      rule: "body-leading-blank",
+      message: "Leave a blank line between the header and the body."
+    });
+  }
+  let breakingFooter = false;
+  for (const line of lines.slice(1)) {
+    if (/^BREAKING[ -]CHANGE: \S/.test(line)) {
+      breakingFooter = true;
+    } else if (/^breaking[ -]change\s*:/i.test(line)) {
+      errors.push({
+        rule: "breaking-change-case",
+        message: "Write the footer token exactly as `BREAKING CHANGE:` or `BREAKING-CHANGE:` (upper case)."
+      });
+    }
+  }
+  result.breaking = bang === "!" || breakingFooter;
+  if (opts.issue !== void 0 && opts.issue !== null) {
+    const ref = new RegExp(`#${opts.issue}(?!\\d)`);
+    const footerRef = lines.slice(1).some((line) => /^(Refs|Closes|Fixes|Resolves|Part-of):?\s/i.test(line) && ref.test(line));
+    if (!ref.test(header) && !footerRef) {
+      errors.push({
+        rule: "issue-reference",
+        message: `Reference the issue: add "(#${opts.issue})" to the header or a "Refs: #${opts.issue}" footer.`
+      });
+    }
+  }
+  result.valid = errors.length === 0;
+  return result;
+}
+
+// src/lib/title.ts
+var GITMOJI_BY_TYPE = {
+  feat: ["✨", "🔒️", "🗃️", "🚸"],
+  fix: ["🐛", "🔒️", "🚑️", "🩹"],
+  docs: ["📝", "🏗️", "🔍️"],
+  style: ["🎨"],
+  refactor: ["♻️", "🔥", "🚚"],
+  perf: ["⚡️"],
+  test: ["✅", "🧪", "📊"],
+  build: ["📦️", "⬆️", "⬇️"],
+  ci: ["👷", "💚"],
+  chore: ["🔧", "🔖", "🙈"],
+  revert: ["⏪️"]
+};
+var TRACKERS = ["none", "entalpa", "jira", "linear"];
+var TICKET_SHAPES = {
+  none: /^[A-Za-z][A-Za-z0-9]*-[0-9]+$/,
+  entalpa: /^Req-[0-9]{3,}$/,
+  jira: /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/,
+  linear: /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/
+};
+var PROJECT_KEY = /^[A-Z][A-Z0-9]{0,9}$/;
+function trackerProblems(tracker, key) {
+  if (tracker !== void 0 && !TRACKERS.includes(tracker))
+    return [`tracker must be one of: ${TRACKERS.join(", ")}`];
+  if (key === void 0) return [];
+  if (tracker !== "jira" && tracker !== "linear")
+    return ["trackerKey applies only to jira and linear"];
+  return typeof key === "string" && PROJECT_KEY.test(key) ? [] : ["trackerKey must be a project key such as ABC"];
+}
+var MAX_TITLE_LENGTH = 72;
+var MAX_TICKET_LENGTH = 20;
+var PROPER_NOUNS = /* @__PURE__ */ new Set([
+  "GitHub",
+  "GitLab",
+  "Git",
+  "Jira",
+  "Linear",
+  "Entalpa",
+  "Node",
+  "TypeScript",
+  "JavaScript",
+  "Python",
+  "Windows",
+  "macOS",
+  "Linux"
+]);
+var strip = (emoji) => emoji.replace(/\uFE0F/g, "");
+var KNOWN_EMOJI = new Set(Object.values(GITMOJI_BY_TYPE).flat().map(strip));
+var EMOJI_CLUSTER = new RegExp("^(?:\\p{Extended_Pictographic}|\\p{Emoji_Presentation})\\ufe0f?(?:\\u200d(?:\\p{Extended_Pictographic}|\\p{Emoji_Presentation})\\ufe0f?)*", "u");
+var SHORTCODE2 = /^:[a-z0-9_+-]+:/;
+var TICKET = /^\[(?<key>[^\]]*)\] /;
+var HEADER2 = /^(?<type>[A-Za-z]+)(?:\((?<scope>[^()]*)\))?(?<bang>!)?: (?<summary>.*)$/;
+var HIDDEN = (
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f-\u009f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u
+);
+function parseTitle(title) {
+  const parsed = {
+    emoji: null,
+    ticket: null,
+    type: null,
+    scope: null,
+    breaking: false,
+    summary: null
+  };
+  let rest = title;
+  const emoji = EMOJI_CLUSTER.exec(rest);
+  if (emoji) {
+    parsed.emoji = emoji[0];
+    rest = rest.slice(emoji[0].length).replace(/^ /, "");
+  }
+  const ticket = TICKET.exec(rest);
+  if (ticket?.groups) {
+    parsed.ticket = ticket.groups.key ?? "";
+    rest = rest.slice(ticket[0].length);
+  }
+  const header = HEADER2.exec(rest);
+  if (header?.groups) {
+    parsed.type = header.groups.type ?? null;
+    parsed.scope = header.groups.scope ?? null;
+    parsed.breaking = header.groups.bang === "!";
+    parsed.summary = header.groups.summary ?? "";
+  }
+  return parsed;
+}
+function lintTitle(title, opts = {}) {
+  const tracker = opts.tracker ?? "none";
+  const errors = [];
+  const add = (rule, message) => errors.push({ rule, message });
+  const parsed = parseTitle(title);
+  const result = { ...parsed, valid: false, title, errors };
+  if (title.trim() === "") {
+    add("title-empty", "The title is empty.");
+    return result;
+  }
+  if (HIDDEN.test(title)) {
+    add("title-hidden-chars", "Remove control, zero-width or bidi characters from the title.");
+    return result;
+  }
+  if (title !== title.trim() || / {2}/.test(title)) {
+    add("title-whitespace", "Use single spaces and no leading or trailing whitespace.");
+  }
+  if (!parsed.emoji) {
+    if (SHORTCODE2.test(title))
+      add("emoji-shortcode", "Use the Unicode emoji, not a :shortcode: (titles render raw).");
+    else if (/^\[/.test(title))
+      add("ticket-position", "Put the gitmoji first: `✨ [KEY-1] feat(scope): …`.");
+    else add("emoji-missing", "Start the title with one gitmoji, e.g. `✨ feat(scope): …`.");
+  } else {
+    const after = title.slice(parsed.emoji.length);
+    if (EMOJI_CLUSTER.test(after.trimStart())) add("emoji-multiple", "Use exactly one gitmoji.");
+    else if (!after.startsWith(" ")) add("emoji-space", "Put one space after the gitmoji.");
+    if (!KNOWN_EMOJI.has(strip(parsed.emoji)))
+      add("emoji-unknown", "Use a gitmoji from the CONTRIBUTING table.");
+  }
+  if (parsed.ticket !== null) {
+    const key = parsed.ticket;
+    if (/^\s*(n\/?a|tbd|none|-+)\s*$/i.test(key))
+      add("ticket-placeholder", "Drop the placeholder and use the standard form.");
+    else if (key.length > MAX_TICKET_LENGTH)
+      add("ticket-length", `Ticket keys are at most ${MAX_TICKET_LENGTH} characters.`);
+    else if (opts.trackerKey && !key.startsWith(`${opts.trackerKey}-`))
+      add(
+        "ticket-project",
+        `Tickets here belong to ${opts.trackerKey}: use ${opts.trackerKey}-123.`
+      );
+    else if (!TICKET_SHAPES[tracker].test(key))
+      add(
+        "ticket-format",
+        `The ticket does not match the ${tracker === "none" ? "KEY-123" : tracker} key shape; copy it verbatim.`
+      );
+  }
+  const afterPrefix = title.slice((parsed.emoji ?? "").length).trimStart();
+  if (/^\[[^\]]*\]\s*\[/.test(afterPrefix))
+    add("ticket-multiple", "Use exactly one ticket; list the rest under Tracker refs.");
+  if (parsed.summary !== null && /\[[A-Za-z][A-Za-z0-9]*-[0-9]+\]/.test(parsed.summary))
+    add("ticket-position", "Move the ticket between the gitmoji and the type.");
+  if (parsed.type === null) {
+    if (/^\s*(epic|spike|wip)\b/i.test(afterPrefix.replace(/^\[[^\]]*\]\s*/, "")))
+      add("kind-in-title", "Epic, spike and WIP are labels (`kind: …`), not title words.");
+    if (!errors.some((e) => e.rule.startsWith("ticket-")))
+      add("header-format", "Expected `<gitmoji> <type>(<scope>): <summary>`.");
+    result.valid = false;
+    return result;
+  }
+  const type = parsed.type;
+  if (/^(epic|spike|wip|adr)$/i.test(type)) {
+    add("kind-in-title", "Epic, spike and ADR are labels (`kind: …`), not the type.");
+    return result;
+  }
+  if (type !== type.toLowerCase()) add("type-case", `Type "${type}" must be lower case.`);
+  const lower = type.toLowerCase();
+  if (!COMMIT_TYPES.includes(lower)) {
+    add("type-enum", `Type "${type}" must be one of: ${COMMIT_TYPES.join(", ")}.`);
+  } else {
+    if (parsed.emoji && KNOWN_EMOJI.has(strip(parsed.emoji))) {
+      const allowed = GITMOJI_BY_TYPE[lower].map(strip);
+      if (!allowed.includes(strip(parsed.emoji)))
+        add(
+          "emoji-type-mismatch",
+          `For ${lower}, use one of: ${GITMOJI_BY_TYPE[lower].join(" ")}.`
+        );
+    }
+    if (opts.labelType && opts.labelType !== lower)
+      add(
+        "type-label-mismatch",
+        `The title says ${lower} but the label is type: ${opts.labelType}.`
+      );
+  }
+  if (parsed.scope === null) add("scope-missing", "Add a scope: `type(scope): …`.");
+  else if (parsed.scope === "<scope>" || parsed.scope.trim() === "")
+    add("scope-placeholder", "Replace `<scope>` with the module or area, e.g. `fix(exec): …`.");
+  else if (!/^[a-z0-9][a-z0-9-]*$/.test(parsed.scope))
+    add("scope-case", "The scope must be lower-case kebab-case, e.g. `fake-gh`.");
+  const summary2 = parsed.summary ?? "";
+  if (summary2.trim() === "") add("summary-empty", "The summary is empty.");
+  else {
+    const first = summary2.split(/\s/)[0] ?? "";
+    if (/^[A-Z]/.test(first) && !PROPER_NOUNS.has(first) && first !== first.toUpperCase())
+      add("summary-case", "Start the summary with a lower-case imperative verb.");
+    if (/\.$/.test(summary2)) add("summary-full-stop", "Do not end the title with a period.");
+    if (/(?<![A-Za-z0-9&])#\d+\b/.test(summary2))
+      add("summary-issue-number", "Drop the issue number.");
+    if (/\[(wip|draft)\]|\bepic:/i.test(summary2))
+      add("kind-in-title", "WIP, draft and epic are labels, not title words.");
+  }
+  const core = afterPrefix.replace(TICKET, "");
+  const length = [...core].length;
+  if (length > MAX_TITLE_LENGTH)
+    add(
+      "title-length",
+      `\`type(scope): summary\` is ${length} characters; the limit is ${MAX_TITLE_LENGTH}.`
+    );
+  result.valid = errors.length === 0;
+  return result;
+}
+
 // src/lib/answers.ts
 var LICENSES = ["MIT", "Apache-2.0", "GPL-3.0", "none"];
 var CI_OPTIONS = ["lint", "test", "build", "release"];
@@ -1051,6 +1393,7 @@ function validateAnswers(input) {
       seed: false
     };
   }
+  problems.push(...trackerProblems(a.tracker, a.trackerKey));
   for (const key of ["trustedBots", "trustedReviewers"])
     if (a[key] !== void 0) problems.push(...botListProblems(key, a[key]));
   if (a.project !== void 0) problems.push(...projectProblems(a.project, a.repo));
@@ -1181,9 +1524,11 @@ var CHOICE_KEYS = /* @__PURE__ */ new Set([
   "maintainer",
   "securityContact",
   "trustedBots",
-  "trustedReviewers"
+  "trustedReviewers",
+  "tracker",
+  "trackerKey"
 ]);
-var V2_CHOICES = ["project", "trustedBots", "trustedReviewers"];
+var V2_CHOICES = ["project", "trustedBots", "trustedReviewers", "tracker", "trackerKey"];
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -1252,6 +1597,7 @@ function validateManifest(value) {
     for (const key of V2_CHOICES)
       if (key in choices && !v2) errors.push(`choices.${key} needs schemaVersion 2`);
     if ("project" in choices) errors.push(...validateProjectChoice(choices.project));
+    errors.push(...trackerProblems(choices.tracker, choices.trackerKey).map((p) => `choices.${p}`));
     for (const key of ["trustedBots", "trustedReviewers"])
       if (key in choices) errors.push(...botListProblems(`choices.${key}`, choices[key]));
   }
@@ -1409,6 +1755,11 @@ function buildManifest(input) {
   for (const key of ["trustedBots", "trustedReviewers"]) {
     const list = input.answers[key] ?? input.previous?.choices[key] ?? [];
     if (list.length > 0) choices[key] = [...list];
+  }
+  const from = input.answers.tracker === void 0 ? input.previous?.choices : input.answers;
+  if (from?.tracker !== void 0 && from.tracker !== "none") {
+    choices.tracker = from.tracker;
+    if (from.trackerKey) choices.trackerKey = from.trackerKey;
   }
   const v2 = project !== void 0 || input.previous?.schemaVersion === 2 || V2_CHOICES.some((key) => choices[key] !== void 0);
   if (v2) {
@@ -2105,334 +2456,6 @@ function scanSecrets(text) {
   return findings;
 }
 
-// src/lib/commitlint.ts
-var COMMIT_TYPES = [
-  "feat",
-  "fix",
-  "docs",
-  "style",
-  "refactor",
-  "perf",
-  "test",
-  "build",
-  "ci",
-  "chore",
-  "revert"
-];
-var HEADER = /^(?<type>[A-Za-z]+)(?:\((?<scope>[^()]*)\))?(?<bang>!)?: (?<subject>.*)$/;
-var SHORTCODE = /^:[a-z0-9_+-]+:\s+/;
-var UNICODE_EMOJI = new RegExp("^(?:\\p{Extended_Pictographic}|\\p{Emoji_Presentation})(?:\\uFE0F|\\u200D|\\p{Extended_Pictographic})*\\s+", "u");
-var LEADING_EMOJI = new RegExp("^(?::[a-z0-9_+-]+:|\\p{Extended_Pictographic})", "u");
-function stripGitmoji(subject) {
-  const match = SHORTCODE.exec(subject) ?? UNICODE_EMOJI.exec(subject);
-  if (!match) return { emoji: null, text: subject };
-  return { emoji: match[0].trim(), text: subject.slice(match[0].length) };
-}
-function lintCommit(raw, opts = {}) {
-  const types = opts.types ?? COMMIT_TYPES;
-  const maxHeader = opts.maxHeader ?? 100;
-  const errors = [];
-  const warnings = [];
-  const lines = raw.replace(/\r\n?/g, "\n").split("\n").filter((line) => !line.startsWith("# ") && line !== "#");
-  while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
-  const header = lines[0] ?? "";
-  const result = {
-    valid: false,
-    header,
-    type: null,
-    scope: null,
-    breaking: false,
-    errors,
-    warnings
-  };
-  if (header.trim() === "") {
-    errors.push({ rule: "header-empty", message: "The commit message is empty." });
-    return result;
-  }
-  if (/^Merge /.test(header)) {
-    errors.push({ rule: "merge-commit", message: "cutwater never creates merge commits." });
-    return result;
-  }
-  const match = HEADER.exec(header);
-  if (!match?.groups) {
-    if (/^\[[^\]]*\]\s*[a-z]+(\([^)]*\))?!?:/i.test(header)) {
-      errors.push({
-        rule: "ticket-position",
-        message: "Tracker keys never go in a commit header; move it to a `Refs: KEY-123` footer."
-      });
-      return result;
-    }
-    const hint = LEADING_EMOJI.test(header) ? " Put the emoji after the colon: `feat(scope): :sparkles: subject`." : " Expected `type(scope): subject`.";
-    errors.push({ rule: "header-format", message: `Header is not a Conventional Commit.${hint}` });
-    return result;
-  }
-  const { type = "", scope, bang, subject = "" } = match.groups;
-  result.type = type;
-  result.scope = scope ?? null;
-  if (type !== type.toLowerCase()) {
-    errors.push({ rule: "type-case", message: `Type "${type}" must be lower case.` });
-  }
-  if (!types.includes(type.toLowerCase())) {
-    errors.push({
-      rule: "type-enum",
-      message: `Type "${type}" must be one of: ${types.join(", ")}.`
-    });
-  }
-  if (scope !== void 0) {
-    if (scope.trim() === "")
-      errors.push({ rule: "scope-empty", message: "Scope parentheses are empty." });
-    else if (!/^[a-z0-9][a-z0-9._/-]*$/.test(scope)) {
-      errors.push({
-        rule: "scope-case",
-        message: `Scope "${scope}" must be lower-case kebab-case.`
-      });
-    }
-  }
-  const { text } = stripGitmoji(subject);
-  if (text.trim() === "") {
-    errors.push({ rule: "subject-empty", message: "The subject is empty." });
-  } else {
-    if (/\.$/.test(text))
-      errors.push({ rule: "subject-full-stop", message: "Do not end the subject with a period." });
-    if (/^[A-Z][a-z]/.test(text)) {
-      warnings.push({
-        rule: "subject-case",
-        message: "Start the subject with a lower-case imperative verb."
-      });
-    }
-    if (text !== text.trimStart())
-      errors.push({
-        rule: "subject-whitespace",
-        message: "Remove the extra space before the subject."
-      });
-  }
-  if (header.length > maxHeader) {
-    errors.push({
-      rule: "header-max-length",
-      message: `Header is ${header.length} characters; the limit is ${maxHeader}.`
-    });
-  } else if (header.length > 72) {
-    warnings.push({
-      rule: "header-length",
-      message: `Header is ${header.length} characters; keep it at 72 or fewer.`
-    });
-  }
-  if (lines.length > 1 && (lines[1] ?? "").trim() !== "") {
-    errors.push({
-      rule: "body-leading-blank",
-      message: "Leave a blank line between the header and the body."
-    });
-  }
-  let breakingFooter = false;
-  for (const line of lines.slice(1)) {
-    if (/^BREAKING[ -]CHANGE: \S/.test(line)) {
-      breakingFooter = true;
-    } else if (/^breaking[ -]change\s*:/i.test(line)) {
-      errors.push({
-        rule: "breaking-change-case",
-        message: "Write the footer token exactly as `BREAKING CHANGE:` or `BREAKING-CHANGE:` (upper case)."
-      });
-    }
-  }
-  result.breaking = bang === "!" || breakingFooter;
-  if (opts.issue !== void 0 && opts.issue !== null) {
-    const ref = new RegExp(`#${opts.issue}(?!\\d)`);
-    const footerRef = lines.slice(1).some((line) => /^(Refs|Closes|Fixes|Resolves|Part-of):?\s/i.test(line) && ref.test(line));
-    if (!ref.test(header) && !footerRef) {
-      errors.push({
-        rule: "issue-reference",
-        message: `Reference the issue: add "(#${opts.issue})" to the header or a "Refs: #${opts.issue}" footer.`
-      });
-    }
-  }
-  result.valid = errors.length === 0;
-  return result;
-}
-
-// src/lib/title.ts
-var GITMOJI_BY_TYPE = {
-  feat: ["✨", "🔒️", "🗃️", "🚸"],
-  fix: ["🐛", "🔒️", "🚑️", "🩹"],
-  docs: ["📝", "🏗️", "🔍️"],
-  style: ["🎨"],
-  refactor: ["♻️", "🔥", "🚚"],
-  perf: ["⚡️"],
-  test: ["✅", "🧪", "📊"],
-  build: ["📦️", "⬆️", "⬇️"],
-  ci: ["👷", "💚"],
-  chore: ["🔧", "🔖", "🙈"],
-  revert: ["⏪️"]
-};
-var TRACKERS = ["none", "entalpa", "jira", "linear"];
-var TICKET_SHAPES = {
-  none: /^[A-Za-z][A-Za-z0-9]*-[0-9]+$/,
-  entalpa: /^Req-[0-9]{3,}$/,
-  jira: /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/,
-  linear: /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/
-};
-var MAX_TITLE_LENGTH = 72;
-var MAX_TICKET_LENGTH = 20;
-var PROPER_NOUNS = /* @__PURE__ */ new Set([
-  "GitHub",
-  "GitLab",
-  "Git",
-  "Jira",
-  "Linear",
-  "Entalpa",
-  "Node",
-  "TypeScript",
-  "JavaScript",
-  "Python",
-  "Windows",
-  "macOS",
-  "Linux"
-]);
-var strip = (emoji) => emoji.replace(/\uFE0F/g, "");
-var KNOWN_EMOJI = new Set(Object.values(GITMOJI_BY_TYPE).flat().map(strip));
-var EMOJI_CLUSTER = new RegExp("^(?:\\p{Extended_Pictographic}|\\p{Emoji_Presentation})\\ufe0f?(?:\\u200d(?:\\p{Extended_Pictographic}|\\p{Emoji_Presentation})\\ufe0f?)*", "u");
-var SHORTCODE2 = /^:[a-z0-9_+-]+:/;
-var TICKET = /^\[(?<key>[^\]]*)\] /;
-var HEADER2 = /^(?<type>[A-Za-z]+)(?:\((?<scope>[^()]*)\))?(?<bang>!)?: (?<summary>.*)$/;
-var HIDDEN = (
-  // eslint-disable-next-line no-control-regex
-  /[\u0000-\u001f\u007f-\u009f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u
-);
-function parseTitle(title) {
-  const parsed = {
-    emoji: null,
-    ticket: null,
-    type: null,
-    scope: null,
-    breaking: false,
-    summary: null
-  };
-  let rest = title;
-  const emoji = EMOJI_CLUSTER.exec(rest);
-  if (emoji) {
-    parsed.emoji = emoji[0];
-    rest = rest.slice(emoji[0].length).replace(/^ /, "");
-  }
-  const ticket = TICKET.exec(rest);
-  if (ticket?.groups) {
-    parsed.ticket = ticket.groups.key ?? "";
-    rest = rest.slice(ticket[0].length);
-  }
-  const header = HEADER2.exec(rest);
-  if (header?.groups) {
-    parsed.type = header.groups.type ?? null;
-    parsed.scope = header.groups.scope ?? null;
-    parsed.breaking = header.groups.bang === "!";
-    parsed.summary = header.groups.summary ?? "";
-  }
-  return parsed;
-}
-function lintTitle(title, opts = {}) {
-  const tracker = opts.tracker ?? "none";
-  const errors = [];
-  const add = (rule, message) => errors.push({ rule, message });
-  const parsed = parseTitle(title);
-  const result = { ...parsed, valid: false, title, errors };
-  if (title.trim() === "") {
-    add("title-empty", "The title is empty.");
-    return result;
-  }
-  if (HIDDEN.test(title)) {
-    add("title-hidden-chars", "Remove control, zero-width or bidi characters from the title.");
-    return result;
-  }
-  if (title !== title.trim() || / {2}/.test(title)) {
-    add("title-whitespace", "Use single spaces and no leading or trailing whitespace.");
-  }
-  if (!parsed.emoji) {
-    if (SHORTCODE2.test(title))
-      add("emoji-shortcode", "Use the Unicode emoji, not a :shortcode: (titles render raw).");
-    else if (/^\[/.test(title))
-      add("ticket-position", "Put the gitmoji first: `✨ [KEY-1] feat(scope): …`.");
-    else add("emoji-missing", "Start the title with one gitmoji, e.g. `✨ feat(scope): …`.");
-  } else {
-    const after = title.slice(parsed.emoji.length);
-    if (EMOJI_CLUSTER.test(after.trimStart())) add("emoji-multiple", "Use exactly one gitmoji.");
-    else if (!after.startsWith(" ")) add("emoji-space", "Put one space after the gitmoji.");
-    if (!KNOWN_EMOJI.has(strip(parsed.emoji)))
-      add("emoji-unknown", "Use a gitmoji from the CONTRIBUTING table.");
-  }
-  if (parsed.ticket !== null) {
-    const key = parsed.ticket;
-    if (/^\s*(n\/?a|tbd|none|-+)\s*$/i.test(key))
-      add("ticket-placeholder", "Drop the placeholder and use the standard form.");
-    else if (key.length > MAX_TICKET_LENGTH)
-      add("ticket-length", `Ticket keys are at most ${MAX_TICKET_LENGTH} characters.`);
-    else if (!TICKET_SHAPES[tracker].test(key))
-      add(
-        "ticket-format",
-        `The ticket does not match the ${tracker === "none" ? "KEY-123" : tracker} key shape; copy it verbatim.`
-      );
-  }
-  const afterPrefix = title.slice((parsed.emoji ?? "").length).trimStart();
-  if (/^\[[^\]]*\]\s*\[/.test(afterPrefix))
-    add("ticket-multiple", "Use exactly one ticket; list the rest under Tracker refs.");
-  if (parsed.summary !== null && /\[[A-Za-z][A-Za-z0-9]*-[0-9]+\]/.test(parsed.summary))
-    add("ticket-position", "Move the ticket between the gitmoji and the type.");
-  if (parsed.type === null) {
-    if (/^\s*(epic|spike|wip)\b/i.test(afterPrefix.replace(/^\[[^\]]*\]\s*/, "")))
-      add("kind-in-title", "Epic, spike and WIP are labels (`kind: …`), not title words.");
-    if (!errors.some((e) => e.rule.startsWith("ticket-")))
-      add("header-format", "Expected `<gitmoji> <type>(<scope>): <summary>`.");
-    result.valid = false;
-    return result;
-  }
-  const type = parsed.type;
-  if (/^(epic|spike|wip|adr)$/i.test(type)) {
-    add("kind-in-title", "Epic, spike and ADR are labels (`kind: …`), not the type.");
-    return result;
-  }
-  if (type !== type.toLowerCase()) add("type-case", `Type "${type}" must be lower case.`);
-  const lower = type.toLowerCase();
-  if (!COMMIT_TYPES.includes(lower)) {
-    add("type-enum", `Type "${type}" must be one of: ${COMMIT_TYPES.join(", ")}.`);
-  } else {
-    if (parsed.emoji && KNOWN_EMOJI.has(strip(parsed.emoji))) {
-      const allowed = GITMOJI_BY_TYPE[lower].map(strip);
-      if (!allowed.includes(strip(parsed.emoji)))
-        add(
-          "emoji-type-mismatch",
-          `For ${lower}, use one of: ${GITMOJI_BY_TYPE[lower].join(" ")}.`
-        );
-    }
-    if (opts.labelType && opts.labelType !== lower)
-      add(
-        "type-label-mismatch",
-        `The title says ${lower} but the label is type: ${opts.labelType}.`
-      );
-  }
-  if (parsed.scope === null) add("scope-missing", "Add a scope: `type(scope): …`.");
-  else if (parsed.scope === "<scope>" || parsed.scope.trim() === "")
-    add("scope-placeholder", "Replace `<scope>` with the module or area, e.g. `fix(exec): …`.");
-  else if (!/^[a-z0-9][a-z0-9-]*$/.test(parsed.scope))
-    add("scope-case", "The scope must be lower-case kebab-case, e.g. `fake-gh`.");
-  const summary2 = parsed.summary ?? "";
-  if (summary2.trim() === "") add("summary-empty", "The summary is empty.");
-  else {
-    const first = summary2.split(/\s/)[0] ?? "";
-    if (/^[A-Z]/.test(first) && !PROPER_NOUNS.has(first) && first !== first.toUpperCase())
-      add("summary-case", "Start the summary with a lower-case imperative verb.");
-    if (/\.$/.test(summary2)) add("summary-full-stop", "Do not end the title with a period.");
-    if (/(?<![A-Za-z0-9&])#\d+\b/.test(summary2))
-      add("summary-issue-number", "Drop the issue number.");
-    if (/\[(wip|draft)\]|\bepic:/i.test(summary2))
-      add("kind-in-title", "WIP, draft and epic are labels, not title words.");
-  }
-  const core = afterPrefix.replace(TICKET, "");
-  const length = [...core].length;
-  if (length > MAX_TITLE_LENGTH)
-    add(
-      "title-length",
-      `\`type(scope): summary\` is ${length} characters; the limit is ${MAX_TITLE_LENGTH}.`
-    );
-  result.valid = errors.length === 0;
-  return result;
-}
-
 // src/lib/body.ts
 var ISSUE_KINDS = ["feature", "bug", "chore", "docs"];
 function issueKindFor(type) {
@@ -2715,7 +2738,11 @@ async function prepareIssue(ctx, repo, request) {
       `Unknown status "${request.status}".`,
       `Pass --status with one of: ${ISSUE_STATUSES.join(", ")}.`
     );
-  const lint = lintTitle(request.title, { labelType: type });
+  const lint = lintTitle(request.title, {
+    labelType: type,
+    ...request.tracker === void 0 ? {} : { tracker: request.tracker },
+    trackerKey: request.trackerKey ?? null
+  });
   if (!lint.valid)
     throw invalid(
       `The title breaks the convention: ${lint.errors.map((e) => e.message).join(" ")}`,
@@ -4758,12 +4785,16 @@ function cmdLintTitle(env, rest) {
   if (flag !== null) title = flag;
   else if (rest[0] === "-" || rest.length === 0) title = readInput("-").replace(/\r?\n$/, "");
   else title = rest.join(" ");
-  const tracker = stringFlag(env.args, "tracker") ?? "none";
+  const recorded = readManifest(env.root).manifest?.choices;
+  const passed = stringFlag(env.args, "tracker");
+  const tracker = passed ?? recorded?.tracker ?? "none";
   if (!TRACKERS.includes(tracker))
     throw new CutwaterError("USAGE", `--tracker must be one of: ${TRACKERS.join(", ")}`);
   const label = stringFlag(env.args, "label");
   const result = lintTitle(title, {
     tracker,
+    // The recorded key belongs to the recorded tracker, not to one passed by hand.
+    trackerKey: passed === null || passed === recorded?.tracker ? recorded?.trackerKey : null,
     labelType: label ? label.replace(/^type:\s*/, "") : null
   });
   print(
@@ -4914,6 +4945,7 @@ async function cmdIssue(env, sub) {
   const wanted = stringFlag(env.args, "assignee");
   let assignee = wanted === "none" ? null : wanted;
   if (wanted === null) assignee = isBotLogin(actor) ? null : actor;
+  const choices = readManifest(env.root).manifest?.choices;
   const prepared = await prepareIssue(env.ctx, repo, {
     type: stringFlag(env.args, "type"),
     priority: stringFlag(env.args, "priority"),
@@ -4923,7 +4955,9 @@ async function cmdIssue(env, sub) {
     area: stringFlag(env.args, "area"),
     kind: stringFlag(env.args, "kind"),
     status: stringFlag(env.args, "status") ?? "in-progress",
-    assignee
+    assignee,
+    tracker: choices?.tracker,
+    trackerKey: choices?.trackerKey
   });
   const result = await ensureRequest(env.ctx, await journalDir(env.ctx), repo, prepared, {
     actor,

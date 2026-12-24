@@ -215,3 +215,27 @@ test("both manifest versions agree with the JSON Schema", () => {
     assert.notDeepEqual(validateManifest(bad), []);
   }
 });
+
+test("the tracker is recorded only when chosen, kept when not mentioned, cleared by none", () => {
+  const build = (extra: object, previous: Manifest | null = null) =>
+    buildManifest({
+      previous,
+      answers: { ...answers, ...extra },
+      skillVersion: "0.1.0",
+      files: {},
+      labels: [],
+      now: "2026-11-10T00:00:00Z",
+    }).manifest;
+  assert.equal(build({}).schemaVersion, 1);
+  assert.equal(build({ tracker: "none" }).choices.tracker, undefined);
+  const jira = build({ tracker: "jira", trackerKey: "ABC" });
+  assert.equal(jira.schemaVersion, 2);
+  assert.deepEqual(validateManifest(jira), []);
+  assert.equal(build({}, jira).choices.trackerKey, "ABC");
+  assert.equal(build({ tracker: "linear" }, jira).choices.trackerKey, undefined);
+  assert.equal(build({ tracker: "none" }, jira).choices.tracker, undefined);
+  assert.match(
+    validateManifest({ ...jira, choices: { ...jira.choices, tracker: "trello" } }).join(),
+    /choices\.tracker must be one of/,
+  );
+});
