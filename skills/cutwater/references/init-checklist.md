@@ -92,13 +92,16 @@ The code of conduct is Contributor Covenant 3.0, with the reporting contact fill
 2. **Default branch name.** In a repository with no commits, make sure the unborn branch has the chosen name: `git symbolic-ref HEAD refs/heads/<defaultBranch>`.
 3. **Plan and confirm.** Run `cw plan --answers <file> --out <plan>`. Show the summary and the diff of every gated entry, and ask about each one. Collect the approved ids, for example `file:README.md,repo-create`.
 4. **Apply.** Run `cw apply --plan <plan> --yes <ids>` (or `--yes none`). On exit 4 the result is `partial`: files that changed after planning (`summary.conflicts`) were not written, and the other approved ones were. Tell the user which, run `plan` again and show the new diff; an earlier yes does not cover it. The manifest is written once a plan completes. On exit 5, report exactly what was and was not applied; the manifest is not written after a failure.
-5. **Commit.**
+5. **Project, if chosen.** Run `cw project ensure --plan <plan> --yes <ids>` with the approved `project-*` ids. It works for both commit modes, because it does not touch git. It creates or adopts the board, links it, adds fields and options, checks the result live, and writes the manifest last. Show the user its by-hand follow-ups.
+   - Exit 4: the board changed since the plan, or an entry is a conflict. Run `plan` again.
+   - Any other failure: it reports what exists and does not touch the manifest. Run `plan` again: it finds the board by its title and offers to adopt it, so no second board is made.
+6. **Commit.**
    - `commitMode: "direct"` (empty repository only, gated): commit on the default branch and run `git push -u origin <defaultBranch>`.
    - `commitMode: "pr"`: `git switch -c <login>/chore/0-repo-setup`, commit, push, and open a PR titled `chore(repo): :tada: set up repository with cutwater`. Its body says that the bootstrap PR has no issue.
    - Commit in small logical steps (community files, issue forms, CI, manifest) with Conventional Commits. Pushing `.github/workflows/` over HTTPS needs the `workflow` scope.
-6. **Ruleset (if chosen).** After the setup commit is on the default branch, run `cw ruleset ensure`. It exits 2 until the user says yes; then run `cw ruleset ensure --yes ruleset`. A 403 or 404 means the token lacks Administration write: report that and continue (report-only fallback).
-7. **Private vulnerability reporting (optional, gated).** `SECURITY.md` points to GitHub's private reporting. Offer to enable it: `gh api --method PUT repos/<owner>/<repo>/private-vulnerability-reporting`.
-8. **Verify.** Run `cw audit`. It should report "Setup is complete" once the setup PR is merged, or right away for direct commits.
+7. **Ruleset (if chosen).** After the setup commit is on the default branch, run `cw ruleset ensure`. It exits 2 until the user says yes; then run `cw ruleset ensure --yes ruleset`. A 403 or 404 means the token lacks Administration write: report that and continue (report-only fallback).
+8. **Private vulnerability reporting (optional, gated).** `SECURITY.md` points to GitHub's private reporting. Offer to enable it: `gh api --method PUT repos/<owner>/<repo>/private-vulnerability-reporting`.
+9. **Verify.** Run `cw audit`. It should report "Setup is complete" once the setup PR is merged, or right away for direct commits.
 
 ## Upgrades on a set-up repository
 
